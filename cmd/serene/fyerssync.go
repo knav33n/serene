@@ -17,7 +17,9 @@ import (
 
 // runFyersSync brings the Fyers store up to date: the F&O bhavcopies and the
 // lots, strikes and universe derived from them (new expiries need them), then
-// every underlying's missing spot days and expired options and futures. A
+// the MCX metals (syncFyersMCXAll), then every underlying's missing spot days
+// and expired options and futures, and last the indices' unexpired
+// contracts. A
 // Fyers login starts it by itself (startFyersSync). Only one sync or all runs
 // at a time, so two never share Fyers' per-second cap.
 func runFyersSync(ctx context.Context, s *fyersSession, names string) error {
@@ -30,12 +32,23 @@ func runFyersSync(ctx context.Context, s *fyersSession, names string) error {
 	if err := runFyersLots(ctx, s); err != nil {
 		return fmt.Errorf("lots: %w", err)
 	}
+	// MCX before the NSE backfill, which can take days, so MCX stays current.
+	if err := syncFyersMCXAll(ctx, s); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		stamp("MCX: %v", err) // the NSE steps below wait out auth and rate limits themselves
+	}
 	// The universe may have grown, so read it after the lots.
 	us, err := s.pick(names)
 	if err != nil {
 		return err
 	}
-	return runFyersAll(ctx, s, us)
+	if err := runFyersAll(ctx, s, us); err != nil {
+		return err
+	}
+	stamp("=== live contracts")
+	return runFyersLive(ctx, s, s.indices(), 120)
 }
 
 // lockFyersAll takes <dir>/fetch/all.lock, held until the returned func or the

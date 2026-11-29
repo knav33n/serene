@@ -9,6 +9,7 @@ import (
 	"math"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,10 +23,16 @@ import (
 )
 
 // mcxOptSteps are the strikes fetched for each MCX option, in rupees. GOLDM
-// lists 100s too, but only its 500s trade.
+// lists 100s too, but only its 500s trade. SILVER and SILVERM list 1000s
+// now and 500s before, so 500 covers both. COPPER and ZINC list 5s (COPPER
+// 10s now). These are the only MCX metals with options.
 var mcxOptSteps = map[string]float64{
 	"CRUDEOIL": 50, "NATURALGAS": 5, "GOLD": 500, "GOLDM": 500, "SILVER": 500, "SILVERM": 500,
+	"COPPER": 5, "ZINC": 5,
 }
+
+// mcxOptMetals are the metals whose options the sync keeps.
+var mcxOptMetals = []string{"GOLD", "GOLDM", "SILVER", "SILVERM", "COPPER", "ZINC"}
 
 // fyersMCXOptManifest is one option month's download state.
 type fyersMCXOptManifest struct {
@@ -58,7 +65,7 @@ type futDay struct {
 func runFyersMCXOpt(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("fyers mcxopt", flag.ContinueOnError)
 	configPath := fs.String("config", "configs/fyers.yaml", "Fyers download config")
-	names := fs.String("names", "CRUDEOIL,NATURALGAS,GOLD,GOLDM,SILVER,SILVERM", "MCX option underlyings, in order")
+	names := fs.String("names", "CRUDEOIL,NATURALGAS,"+strings.Join(mcxOptMetals, ","), "MCX option underlyings, in order")
 	fromS := fs.String("from", "2021-12-01", "first expiry month")
 	toS := fs.String("to", "", "last expiry month (default: last month)")
 	pad := fs.Int("pad", 6, "strikes beyond the future's range, each side")
@@ -90,10 +97,17 @@ func runFyersMCXOpt(ctx context.Context, args []string) error {
 		}
 		stop = addMonth(t)
 	}
+	return syncFyersMCXOpt(ctx, s.client, store, dir, strings.Split(*names, ","), from, stop, *pad, *workers)
+}
+
+// syncFyersMCXOpt fetches each name's expired option months from the from
+// month to before stop, skipping months a manifest already settles.
+func syncFyersMCXOpt(ctx context.Context, c *fyers.Client, store *data.Store, dir string, names []string, from, stop market.Date, pad, workers int) error {
+	today := market.DateOf(time.Now().In(market.IST))
 	if today.Before(stop) {
 		stop = today
 	}
-	for _, name := range strings.Split(*names, ",") {
+	for _, name := range names {
 		name = strings.TrimSpace(name)
 		step, ok := mcxOptSteps[name]
 		spec, ok2 := mcx.Specs[name]
@@ -110,9 +124,9 @@ func runFyersMCXOpt(ctx context.Context, args []string) error {
 		var prevExp market.Date
 		var got, missing, bars int
 		for m := (market.Date{Year: from.Year, Month: from.Month, Day: 1}); addMonth(m).Before(stop) || (addMonth(m) == stop && stop.Before(today)); m = addMonth(m) {
-			man, err := fyersMCXOptMonth(ctx, s.client, store, dir, name, step, spec.Multiplier, m, prevExp, futs, *pad, *workers)
-			if errors.Is(err, fyers.ErrRateLimited) || errors.Is(err, fyers.ErrBudget) || errors.Is(err, fyers.ErrAuth) {
-				return err
+			man, err := fyersMCXOptMonth(ctx, c, store, dir, name, step, spec.Multiplier, m, prevExp, futs, pad, workers)
+			if errors.Is(err, fyers.ErrRateLimited) || errors.Is(err, fyers.ErrBudget) || errors.Is(err, fyers.ErrAuth) || ctx.Err() != nil {
+				return errors.Join(err, ctx.Err())
 			}
 			if err != nil {
 				stamp("%s %s options: %v", name, m.String()[:7], err)
@@ -198,7 +212,8 @@ func fyersMCXOptMonth(ctx context.Context, c *fyers.Client, store *data.Store, d
 	if fexp.IsZero() {
 		return man, fmt.Errorf("no future expiring after %s", month.AddDays(14))
 	}
-	var lo, hi, last float64
+	var lo, hi float64
+	var closes []float64
 	for _, fd := range futs[fexp] {
 		if fd.day.Before(start) || end.Before(fd.day) {
 			continue
@@ -207,14 +222,16 @@ func fyersMCXOptMonth(ctx context.Context, c *fyers.Client, store *data.Store, d
 			lo = fd.low
 		}
 		hi = max(hi, fd.high)
-		last = fd.close
+		closes = append(closes, fd.close)
 	}
 	if lo == 0 {
 		return man, fmt.Errorf("future %s has no bars %s..%s", fexp, start, end)
 	}
 	t := time.Date(month.Year, month.Month, 1, 0, 0, 0, 0, time.UTC)
 	prefix := "MCX:" + name + strings.ToUpper(t.Format("06Jan"))
-	ticker := func(k float64, r market.Right) string { return fmt.Sprintf("%s%.0f%s", prefix, k, r) }
+	ticker := func(k float64, r market.Right) string {
+		return prefix + strconv.FormatFloat(k, 'f', -1, 64) + string(r)
+	}
 
 	var brokenMu sync.Mutex
 	broken := 0
@@ -246,12 +263,29 @@ func fyersMCXOptMonth(ctx context.Context, c *fyers.Client, store *data.Store, d
 		return bs, nil
 	}
 
-	// Probe at the money near the window's end.
-	atm := math.Round(last/step) * step
+	// Probe at the money. The window runs past the options' expiry and a fast
+	// market moves far in a week (SILVERM 25DEC: 170k to 250k), so the money
+	// is sought at several points of the window: three quarters in, the
+	// middle, a quarter in, the end and the start.
+	var probeKs []float64
+	seen := map[float64]bool{}
+	for i, f := range []float64{0.75, 0.5, 0.25, 1, 0} {
+		atm := math.Round(closes[int(f*float64(len(closes)-1))]/step) * step
+		ks := []float64{atm, atm + step, atm - step}
+		if i == 0 {
+			ks = append(ks, atm+2*step, atm-2*step)
+		}
+		for _, k := range ks {
+			if k > 0 && !seen[k] {
+				seen[k] = true
+				probeKs = append(probeKs, k)
+			}
+		}
+	}
 	var probe []market.Bar
 	var probeTk string
 probing:
-	for _, k := range []float64{atm, atm + step, atm - step, atm + 2*step, atm - 2*step} {
+	for _, k := range probeKs {
 		for _, r := range []market.Right{market.Call, market.Put} {
 			probeTk = ticker(k, r)
 			bs, err := fetch(probeTk)
@@ -266,7 +300,7 @@ probing:
 	}
 	if probe == nil {
 		if broken > 0 {
-			return man, fmt.Errorf("probe: Fyers failed (-99) on %d of 10 tickers; not marking the month missing", broken)
+			return man, fmt.Errorf("probe: Fyers failed (-99) on %d of %d tickers; not marking the month missing", broken, 2*len(probeKs))
 		}
 		man.Missing = true
 		return man, writeJSONFile(path, man)

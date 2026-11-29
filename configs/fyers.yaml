@@ -18,3 +18,11 @@ stocks_file: universe.csv
 
 # Symbol master segments read for live lot sizes.
 segments: [NSE_FO, BSE_FO]
+
+# MCX commodities fyers sync keeps in <dir>/mcx: expired futures since 2018-11
+# (Fyers has nothing earlier),
+# expired options where MCX lists them (GOLD, GOLDM, SILVER, SILVERM, COPPER,
+# ZINC), and the listed contracts (options within band_pct of the 30-day
+# futures range, expiring within 120 days). Empty turns MCX off.
+mcx: [GOLD, GOLDM, GOLDPETAL, GOLDGUINEA, GOLDTEN, SILVER, SILVERM, SILVERMIC, SILVER100, COPPER, ZINC, ZINCMINI, ALUMINIUM, ALUMINI,
+  CRUDEOIL, CRUDEOILM, NATURALGAS, NATGASMINI]

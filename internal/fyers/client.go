@@ -185,10 +185,21 @@ type historyResp struct {
 // unexpired contract) over [from, to], oldest first. Windows wider than Fyers
 // allows are split.
 func (c *Client) History(ctx context.Context, symbol string, res Resolution, from, to market.Date, oi bool) ([]Candle, error) {
+	return c.history(ctx, symbol, res, from, to, oi, "1")
+}
+
+// ContractHistory is History for one listed futures or options contract on
+// its own: with cont_flag=1, a listed future's history is the continuous
+// series, the earlier contracts' bars included.
+func (c *Client) ContractHistory(ctx context.Context, symbol string, res Resolution, from, to market.Date) ([]Candle, error) {
+	return c.history(ctx, symbol, res, from, to, true, "0")
+}
+
+func (c *Client) history(ctx context.Context, symbol string, res Resolution, from, to market.Date, oi bool, cont string) ([]Candle, error) {
 	var out []Candle
 	for _, w := range windows(from, to, res.maxDays()) {
 		q := url.Values{"symbol": {symbol}, "resolution": {string(res)}, "date_format": {"1"},
-			"range_from": {w[0].String()}, "range_to": {w[1].String()}, "cont_flag": {"1"}}
+			"range_from": {w[0].String()}, "range_to": {w[1].String()}, "cont_flag": {cont}}
 		if oi {
 			q.Set("oi_flag", "1")
 		}

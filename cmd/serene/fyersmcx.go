@@ -38,7 +38,7 @@ type fyersMCXManifest struct {
 func runFyersMCX(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("fyers mcx", flag.ContinueOnError)
 	configPath := fs.String("config", "configs/fyers.yaml", "Fyers download config")
-	names := fs.String("names", "GOLDM,SILVERM,GOLD,SILVER,COPPER,ZINC,ALUMINIUM,ZINCMINI,ALUMINI,SILVERMIC", "MCX futures, in order")
+	names := fs.String("names", strings.Join(mcxMetals, ","), "MCX futures, in order")
 	fromS := fs.String("from", fyersMCXStart.String(), "first expiry month")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -58,18 +58,32 @@ func runFyersMCX(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
+	return syncFyersMCX(ctx, s.client, store, dir, strings.Split(*names, ","), from)
+}
+
+// mcxMetals are the MCX metals kept in the Fyers store by default: every
+// gold, silver, copper, zinc and aluminium future, minis included.
+var mcxMetals = []string{"GOLD", "GOLDM", "GOLDPETAL", "GOLDGUINEA", "GOLDTEN", "SILVER", "SILVERM", "SILVERMIC", "SILVER100",
+	"COPPER", "ZINC", "ZINCMINI", "ALUMINIUM", "ALUMINI"}
+
+// syncFyersMCX fetches each name's expired futures from the from month on,
+// skipping months a manifest already settles.
+func syncFyersMCX(ctx context.Context, c *fyers.Client, store *data.Store, dir string, names []string, from market.Date) error {
 	today := market.DateOf(time.Now().In(market.IST))
-	for _, name := range strings.Split(*names, ",") {
+	for _, name := range names {
 		name = strings.TrimSpace(name)
-		var got, missing, bars int
+		var got, missing, bars, fetched int
 		for m := (market.Date{Year: from.Year, Month: from.Month, Day: 1}); !today.Before(m); m = addMonth(m) {
-			man, err := fyersMCXMonth(ctx, s.client, store, dir, name, m, today)
-			if errors.Is(err, fyers.ErrRateLimited) || errors.Is(err, fyers.ErrBudget) || errors.Is(err, fyers.ErrAuth) {
-				return err
+			man, fresh, err := fyersMCXMonth(ctx, c, store, dir, name, m, today)
+			if errors.Is(err, fyers.ErrRateLimited) || errors.Is(err, fyers.ErrBudget) || errors.Is(err, fyers.ErrAuth) || ctx.Err() != nil {
+				return errors.Join(err, ctx.Err())
 			}
 			if err != nil {
 				stamp("%s %s: %v", name, m.String()[:7], err)
 				continue
+			}
+			if fresh && man.Bars > 0 {
+				fetched++
 			}
 			if man.Missing {
 				missing++
@@ -78,12 +92,19 @@ func runFyersMCX(ctx context.Context, args []string) error {
 				bars += man.Bars
 			}
 		}
-		stamp("%s done: %d contracts, %d bars, %d months with no contract", name, got, bars, missing)
+		stamp("%s futures done: %d contracts (%d new), %d bars, %d months with no contract", name, got, fetched, bars, missing)
 	}
 	return nil
 }
 
-func fyersMCXMonth(ctx context.Context, c *fyers.Client, store *data.Store, dir, name string, month, today market.Date) (fyersMCXManifest, error) {
+// fyersMCXMonth fetches one month's future; fresh reports a download (not a
+// manifest read).
+func fyersMCXMonth(ctx context.Context, c *fyers.Client, store *data.Store, dir, name string, month, today market.Date) (man fyersMCXManifest, fresh bool, err error) {
+	man, err = fyersMCXMonthFetch(ctx, c, store, dir, name, month, today, &fresh)
+	return man, fresh, err
+}
+
+func fyersMCXMonthFetch(ctx context.Context, c *fyers.Client, store *data.Store, dir, name string, month, today market.Date, fresh *bool) (fyersMCXManifest, error) {
 	t := time.Date(month.Year, month.Month, 1, 0, 0, 0, 0, time.UTC)
 	ticker := "MCX:" + name + strings.ToUpper(t.Format("06Jan")) + "FUT"
 	path := filepath.Join(dir, "fetch", name, month.String()[:7]+".json")
@@ -91,6 +112,7 @@ func fyersMCXMonth(ctx context.Context, c *fyers.Client, store *data.Store, dir,
 	if ok, err := readJSONFile(path, &man); err != nil || ok {
 		return man, err
 	}
+	*fresh = true
 	man.Ticker = ticker
 	end := addMonth(month).AddDays(-1)
 	if !end.Before(today) { // Fyers refuses a range that includes today
@@ -152,7 +174,6 @@ func fyersMCXMonth(ctx context.Context, c *fyers.Client, store *data.Store, dir,
 }
 
 func rupeesToPaise(v float64) market.Paise { return market.Paise(math.Round(v * 100)) }
-
 
 // addMonth is the first of the month after d's.
 func addMonth(d market.Date) market.Date {

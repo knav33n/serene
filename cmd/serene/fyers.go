@@ -40,6 +40,9 @@ type fyersConfig struct {
 	// writes: each stock with options on any day since 2018-10, delisted too.
 	StocksFile string   `yaml:"stocks_file"`
 	Segments   []string `yaml:"segments"`
+	// MCX are the MCX commodities fyers sync keeps: expired and listed
+	// futures, and options where MCX lists them. Empty turns MCX off.
+	MCX []string `yaml:"mcx"`
 }
 
 func (c fyersConfig) all() ([]fyers.Underlying, error) {
@@ -68,7 +71,7 @@ func (c fyersConfig) all() ([]fyers.Underlying, error) {
 }
 
 func loadFyersConfig(path string) (fyersConfig, error) {
-	c := fyersConfig{Plan: "prime", Dir: "~/INSIGHTS/fyers", BandPct: 5, Workers: 4}
+	c := fyersConfig{Plan: "prime", Dir: "~/INSIGHTS/fyers", BandPct: 5, Workers: 4, MCX: mcxMetals}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return c, err
@@ -151,6 +154,43 @@ func (s *fyersSession) pick(names string) ([]fyers.Underlying, error) {
 	return out, nil
 }
 
+// indices are the configured underlyings without the stock universe.
+func (s *fyersSession) indices() []fyers.Underlying {
+	var out []fyers.Underlying
+	for _, n := range s.cfg.Underlyings {
+		out = append(out, fyers.Lookup(strings.ToUpper(strings.TrimSpace(n))))
+	}
+	return out
+}
+
+// runFyersLive brings each underlying's spot up to date, then fetches its
+// unexpired options and futures.
+func runFyersLive(ctx context.Context, s *fyersSession, us []fyers.Underlying, maxDays int) error {
+	masters := map[string][]fyers.MasterRow{}
+	var errs []error
+	for _, u := range us {
+		seg := fyingest.MasterFor(u)
+		if masters[seg] == nil {
+			rows, err := s.client.SymbolMaster(ctx, seg)
+			if err != nil {
+				return err
+			}
+			masters[seg] = rows
+		}
+		if _, err := fyingest.Index(ctx, s.ingest, s.store, s.client, u, fyingest.IndexFrom); err != nil {
+			return fmt.Errorf("%s index: %w", u.Name, err)
+		}
+		if err := fyingest.Live(ctx, s.ingest, s.store, s.client, u, masters[seg], fyingest.LiveOptions{MaxDays: maxDays}); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			stamp("%s live: %v", u.Name, err)
+			errs = append(errs, fmt.Errorf("%s: %w", u.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func runFyers(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("fyers "+sub, flag.ContinueOnError)
 	configPath := fs.String("config", "configs/fyers.yaml", "Fyers download config")
@@ -158,6 +198,7 @@ func runFyers(ctx context.Context, sub string, args []string) error {
 	from := fs.String("from", "", "first date (default: the earliest Fyers holds)")
 	to := fs.String("to", "2100-01-01", "last date")
 	size := fs.Int64("size", 0, "lot size (fyers lot)")
+	maxDays := fs.Int("max-days", 120, "fyers live: expiries at most this many days away (0: all)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -227,6 +268,16 @@ func runFyers(ctx context.Context, sub string, args []string) error {
 		return runFyersAll(ctx, s, us)
 	case "sync":
 		return runFyersSync(ctx, s, *names)
+	case "live":
+		unlock, err := lockFyersAll(s.cfg.Dir)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if *names == "" {
+			us = s.indices()
+		}
+		return runFyersLive(ctx, s, us, *maxDays)
 	case "lot":
 		if *names == "" || len(us) != 1 || f.IsZero() || *size <= 0 {
 			return errors.New("usage: serene fyers lot --underlying NAME --from DATE --size N")

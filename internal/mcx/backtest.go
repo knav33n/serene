@@ -22,11 +22,17 @@ type Spec struct {
 var Specs = map[string]Spec{
 	"CRUDEOIL":   {100, 100}, // 100 bbl, ₹/bbl, ₹1
 	"NATURALGAS": {1250, 10}, // 1250 mmBtu, ₹/mmBtu, ₹0.10
+	"CRUDEOILM":  {10, 100},  // 10 bbl, ₹/bbl, ₹1
+	"NATGASMINI": {250, 10},  // 250 mmBtu, ₹/mmBtu, ₹0.10
 	"GOLD":       {100, 100}, // 1 kg, ₹/10 g, ₹1
 	"GOLDM":      {10, 100},  // 100 g, ₹/10 g, ₹1
+	"GOLDTEN":    {1, 100},   // 10 g, ₹/10 g, ₹1
+	"GOLDGUINEA": {1, 100},   // 8 g, ₹/8 g, ₹1
+	"GOLDPETAL":  {1, 100},   // 1 g, ₹/g, ₹1
 	"SILVER":     {30, 100},  // 30 kg, ₹/kg, ₹1
 	"SILVERM":    {5, 100},   // 5 kg, ₹/kg, ₹1
 	"SILVERMIC":  {1, 100},   // 1 kg, ₹/kg, ₹1
+	"SILVER100":  {10, 100},  // 100 g, ₹/10 g, ₹1
 	"COPPER":     {2500, 5},  // 2500 kg, ₹/kg, ₹0.05
 	"ZINC":       {5000, 5},  // 5 t, ₹/kg, ₹0.05
 	"ALUMINIUM":  {5000, 5},  // 5 t, ₹/kg, ₹0.05
