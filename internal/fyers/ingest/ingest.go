@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -121,16 +122,18 @@ func readJSON(path string, v any) (bool, error) {
 	return true, json.Unmarshal(b, v)
 }
 
-// session is the derivatives session bars are kept within. BSE derivatives
-// keep NSE's hours.
+// session is the derivatives session NSE and BSE bars are kept within. BSE
+// derivatives keep NSE's hours. MCX bars are kept whole: MCX trades 09:00 to
+// 23:30/23:55, and clipping them to NSE hours lost every evening session.
 var session = market.NSESession
 
 func toBars(key string, cs []fyers.Candle) ([]market.Bar, int) {
 	out := make([]market.Bar, 0, len(cs))
 	dropped := 0
+	mcx := strings.HasPrefix(key, string(market.MCX)+":")
 	for _, c := range cs {
 		t := c.Time.In(market.IST)
-		if !session.Contains(t) {
+		if !mcx && !session.Contains(t) {
 			dropped++
 			continue
 		}

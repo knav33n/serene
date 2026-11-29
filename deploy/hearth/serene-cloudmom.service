@@ -1,0 +1,12 @@
+[Unit]
+Description=serene cloudmom: CloudMomentum (aggressive) on GOLDM + SILVERM, one lot each live on Zerodha
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene live cloudmom --slack
+TimeoutStartSec=3min
