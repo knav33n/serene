@@ -113,6 +113,7 @@ Not built yet:
   serene paper ticks          [--dir data/ticks] [--paper data/paper]   (long-running: Kite full-mode ticks of the ATM and ±100 NIFTY and SENSEX CE/PE, the NIFTY 50 index and NIFTY's nearest future, 09:14–15:31 on trading days, into data/ticks)
   serene live stbt            [--slack] [--check] [--only nifty|sensex]   (1DTE ATM straddles, STBT: NIFTY 13:00 W&T −5 / SENSEX 11:00 W&T −10, SL 40% trail 20/10, re-entry at cost; 1 lot each on Zerodha NRML)
   serene live cloudmom        [--slack] [--check] [--names GOLDM,SILVERM] [--channel C0CGPBDNDB5]   (CloudMomentum aggressive: 1h, long+short, 3/5 vote, swing break, 3×ATR SL order; 1 lot each on Zerodha NRML)
+  serene paper macdmae        [--date D] [--slack] [--channel C0CGXMPGRL7]   (NIFTY ATM CE/PE from the day's ticks: first 1m MACD 12/26/9 buy cross from 10:00, max loss before a +2% target; saves ticks/bars to data/macdmae)
   serene research cloudmom    [--data ~/INSIGHTS/fyers/mcx] [--from 2026-01-01] [--to DATE] [--slip-ticks 1]   (replay; matches backtest101's bt-futures run)
   serene live mcx             [--slack] [--check] [--strategies goldm_hmasma_10m,silverm_hmasma_10m] [--min-days 20] [--channel C0CH2BZU202]   (10m HMA34/SMA89 cross, one lot each on Zerodha NRML, from the next cross)
   serene prod paper, serene prod live
@@ -288,6 +289,8 @@ func run(ctx context.Context, args []string) error {
 		return runLiveSTBT(ctx, rest)
 	case "live cloudmom":
 		return runLiveCloudMom(ctx, rest)
+	case "paper macdmae":
+		return runMACDMAE(ctx, rest)
 	case "live mcx":
 		return runLiveMCX(ctx, rest)
 	case "prod paper", "prod live":
