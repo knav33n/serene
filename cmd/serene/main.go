@@ -111,6 +111,7 @@ Not built yet:
   serene forward signals      [--fetch] [--slack] [--strategies goldm_ema_15m,goldm_hma_1h,silverm_ema_15m,silverm_hma_1h,ema_cross_first]   (new forward-test entries/exits, no P&L)
   serene forward buttons-test [--strategy goldm_hma_1h] [--side buy] [--channel ID]   (post a test futures button; click them against serene manual --slack --slack-dry-run)
   serene paper ticks          [--dir data/ticks] [--paper data/paper]   (long-running: Kite full-mode ticks of the ATM and ±100 NIFTY and SENSEX CE/PE, the NIFTY 50 index and NIFTY's nearest future, 09:14–15:31 on trading days, into data/ticks)
+  serene live macd            [--slack] [--check] [--replay D] [--channel C0CMXPP7EKG] [--capital 300000]   (macd_cross: NIFTY ATM (10:00 open, round 100) CE/PE, buy the first 1m MACD 12/26/9 cross from 10:00, ₹3L, +2% watched live → market sell; Zerodha MIS; held contract → next expiry)
   serene live stbt            [--slack] [--check] [--only nifty|sensex]   (1DTE ATM straddles, STBT: NIFTY 13:00 W&T −5 / SENSEX 11:00 W&T −10, SL 40% trail 20/10, re-entry at cost; 1 lot each on Zerodha NRML)
   serene live cloudmom        [--slack] [--check] [--names GOLDM,SILVERM] [--channel C0CGPBDNDB5]   (CloudMomentum aggressive: 1h, long+short, 3/5 vote, swing break, 3×ATR SL order; 1 lot each on Zerodha NRML)
   serene paper macdmae        [--date D] [--slack] [--channel C0CGXMPGRL7]   (NIFTY ATM CE/PE from the day's ticks: first 1m MACD 12/26/9 buy cross from 10:00, max loss before a +2% target; saves ticks/bars to data/macdmae)
@@ -287,6 +288,8 @@ func run(ctx context.Context, args []string) error {
 		return runTicks(ctx, rest)
 	case "live stbt":
 		return runLiveSTBT(ctx, rest)
+	case "live macd":
+		return runLiveMACD(ctx, rest)
 	case "live cloudmom":
 		return runLiveCloudMom(ctx, rest)
 	case "paper macdmae":

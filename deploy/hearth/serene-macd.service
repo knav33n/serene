@@ -1,0 +1,18 @@
+[Unit]
+Description=serene macd_cross: NIFTY ATM CE/PE (10:00 open, round 100), buy the first 1m MACD(12,26,9) cross from 10:00 with ₹3L, sell at market at +2% watched on the Kite websocket; live on Zerodha MIS, 10:00–15:31 IST on trading days, Slack C0CMXPP7EKG
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene live macd --slack
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
