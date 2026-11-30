@@ -115,6 +115,15 @@ type OrderReq struct {
 	Type                      string // LIMIT, MARKET
 	Qty                       int64
 	Price                     float64
+	Tag                       string // empty: the desk's Tag
+}
+
+// tag is o's tag, or the desk's.
+func (o OrderReq) tag() string {
+	if o.Tag != "" {
+		return o.Tag
+	}
+	return Tag
 }
 
 // OrderState is an order as the broker has it now.

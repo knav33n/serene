@@ -13,7 +13,10 @@ import (
 	"time"
 
 	"serene/internal/auth"
+	"serene/internal/fyers"
+	"serene/internal/ingest"
 	"serene/internal/kite"
+	"serene/internal/manual"
 	"serene/internal/market"
 	"serene/internal/slack"
 )
@@ -22,52 +25,62 @@ import (
 // 10:00 minute bar's open rounded to 100, fixed for the day, nearest expiry.
 // On each contract's 1-minute chart, buy at the first bullish MACD(12,26,9)
 // cross (MACD line closes above the signal line) of a bar starting at or
-// after 10:00. One trade per contract per day. If Zerodha already holds the
-// contract (any product: stbt's straddle, a manual trade), buy the same
-// strike and right in the next expiry instead. ₹3L per trade (less when the
-// account has less). Target +2% on the average fill, watched on Kite's
-// websocket and sold at MARKET when the LTP reaches it; no target order
-// rests at the exchange. Zerodha only, MIS (user's choice): with no stop and
-// no time exit, Zerodha squares off whatever is still open at ~15:20.
-// Everything goes to C0CMXPP7EKG.
+// after 10:00. One trade per contract per day, on each of Zerodha, Upstox
+// and Fyers (user, 2026-11-30). If a broker already holds the contract (any
+// product: stbt's straddle, a manual trade), that broker buys the same
+// strike and right in the next expiry instead. ₹3L per trade per broker, or
+// the broker's whole available margin when it has less (user). Target +2% on
+// each broker's average fill, watched on Kite's websocket and sold at MARKET
+// when the LTP reaches it; no target order rests at the exchange. Intraday
+// product on each (Zerodha MIS, Upstox I, Fyers INTRADAY): with no stop and
+// no time exit, the broker's square-off ends the trade. Everything goes to
+// C0CMXPP7EKG.
 //
-// My choices: MACD on Kite's 1m candles with the previous session as
+// My choices: the signal and the target's LTP come from Kite (one feed for
+// all three brokers); MACD on Kite's 1m candles with the previous session as
 // warm-up (as a chart shows it), checked 3 s after each minute closes; a
 // cross more than 3 minutes old when first seen (the service was down) is
 // missed, not chased; no entries after 15:15; orders split at NIFTY's
-// freeze quantity.
+// freeze quantity; a broker that can't be reached (no login) is skipped and
+// the others still trade.
 const (
 	macdLiveFrom      = 10 * 60     // ATM bar and the first bar that may cross
 	macdLiveLastEntry = 15*60 + 15  // no buys after
-	macdLiveSweep     = 15*60 + 25  // after Zerodha's MIS square-off
-	macdLiveEnd       = 15*60 + 31  // service idles after
+	macdLiveSweep     = 15*60 + 29  // after every broker's intraday square-off
+	macdLiveEnd       = 15*60 + 35  // service idles after
 	macdLiveStart     = 9*60 + 59   // service wakes
-	macdCapital       = 300000.0    // ₹ per trade
+	macdCapital       = 300000.0    // ₹ per trade per broker
 	macdFreeze        = int64(1755) // NIFTY freeze quantity
 	macdLiveStale     = 3 * time.Minute
 	macdStrikeStep    = 100.0
-	macdIndexQuote    = "NSE:NIFTY 50"
 	macdExchange      = "NFO"
-	macdProduct       = "MIS"
 	macdName          = "macd_cross"
 	macdDefaultChan   = "C0CMXPP7EKG"
+	macdBrokers       = "zerodha,upstox,fyers"
 	macdTargetPct     = macdTarget // 2%, shared with the macdmae report
 	macdTickSize      = 0.05
 	macdFillWait      = 20 * time.Second
 	macdMinuteSettled = 3 * time.Second
+	macdSellRetry     = 15 * time.Second
+	macdMarginPad     = 1.01 // sizing on the whole margin allows this much slippage
 )
 
-// Leg phases.
+// Leg phases (the signal on one contract).
 const (
-	mlWatch   = "watch"   // waiting for the first cross
-	mlBuying  = "buying"  // buy orders placed, fills not yet read
-	mlOpen    = "open"    // bought, watching for the target
-	mlSelling = "selling" // target sell placed
-	mlDone    = "done"    // sold (target, or Zerodha's square-off)
-	mlNone    = "none"    // no cross by the last entry time
-	mlSkipped = "skipped" // signal, but nothing bought (held both expiries, no funds)
-	mlMissed  = "missed"  // the first cross was already old when seen
-	mlFailed  = "failed"  // order trouble; see Note
+	mlWatch  = "watch"  // waiting for the first cross
+	mlSignal = "signal" // crossed; Trades are the brokers' buys
+	mlNone   = "none"   // no cross by the last entry time
+	mlMissed = "missed" // the first cross was already old when seen
+)
+
+// Trade phases (one broker's buy and sell).
+const (
+	mtBuying  = "buying"  // buy orders placed, fills not yet read
+	mtOpen    = "open"    // bought, watching for the target
+	mtSelling = "selling" // target sell placed
+	mtDone    = "done"    // sold (target, square-off, or by hand)
+	mtSkipped = "skipped" // nothing bought (held both expiries, no funds, no login)
+	mtFailed  = "failed"  // order trouble; see Note
 )
 
 type macdLiveState struct {
@@ -95,27 +108,56 @@ type macdLiveLeg struct {
 	MACD       float64   `json:"macd,omitempty"`
 	Signal     float64   `json:"signal,omitempty"`
 
-	// the trade (Symbol/Token of the contract actually bought)
-	TradeSymbol string      `json:"trade_symbol,omitempty"`
-	TradeToken  int64       `json:"trade_token,omitempty"`
-	TradeExpiry market.Date `json:"trade_expiry,omitempty"`
-	Rolled      bool        `json:"rolled,omitempty"`
-	Qty         int64       `json:"qty,omitempty"`
-	BuyTag      string      `json:"buy_tag,omitempty"`
-	Buy         float64     `json:"buy,omitempty"`
-	BuyAt       time.Time   `json:"buy_at,omitempty"`
-	Target      float64     `json:"target,omitempty"`
-	SellTag     string      `json:"sell_tag,omitempty"`
-	Sell        float64     `json:"sell,omitempty"`
-	SellAt      time.Time   `json:"sell_at,omitempty"`
-	SellQty     int64       `json:"sell_qty,omitempty"`
-	Exit        string      `json:"exit,omitempty"` // target, squareoff, outside
-	Charges     float64     `json:"charges,omitempty"`
+	Trades []macdTrade `json:"trades,omitempty"`
+}
+
+// macdTrade is one broker's trade on a leg's signal.
+type macdTrade struct {
+	Broker string `json:"broker"`
+	Phase  string `json:"phase"`
+	Note   string `json:"note,omitempty"`
+
+	Name    string      `json:"name"`   // Kite's trading symbol of the contract bought
+	Symbol  string      `json:"symbol"` // what the broker's orders call it
+	Token   int64       `json:"token"`  // Kite's, for the target's ticks
+	Expiry  market.Date `json:"expiry"`
+	Lot     int64       `json:"lot"`
+	Rolled  bool        `json:"rolled,omitempty"`
+	Qty     int64       `json:"qty,omitempty"`
+	BuyTag  string      `json:"buy_tag,omitempty"`
+	BuyIDs  []string    `json:"buy_ids,omitempty"`
+	Buy     float64     `json:"buy,omitempty"`
+	BuyAt   time.Time   `json:"buy_at,omitempty"`
+	Target  float64     `json:"target,omitempty"`
+	SellTag string      `json:"sell_tag,omitempty"`
+	SellIDs []string    `json:"sell_ids,omitempty"`
+	Sell    float64     `json:"sell,omitempty"`
+	SellAt  time.Time   `json:"sell_at,omitempty"`
+	SellQty int64       `json:"sell_qty,omitempty"`
+	Exit    string      `json:"exit,omitempty"` // target, squareoff, outside
+	Charges float64     `json:"charges,omitempty"`
+	Priced  bool        `json:"charges_priced,omitempty"` // false: the broker has no charges API (Fyers)
+	RetryAt time.Time   `json:"retry_at,omitempty"`
 }
 
 func (l *macdLiveLeg) terminal() bool {
 	switch l.Phase {
-	case mlDone, mlNone, mlSkipped, mlMissed, mlFailed:
+	case mlNone, mlMissed:
+		return true
+	case mlSignal:
+		for i := range l.Trades {
+			if !l.Trades[i].terminal() {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (t *macdTrade) terminal() bool {
+	switch t.Phase {
+	case mtDone, mtSkipped, mtFailed:
 		return true
 	}
 	return false
@@ -125,14 +167,30 @@ func runLiveMACD(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("live macd", flag.ContinueOnError)
 	useSlack := fs.Bool("slack", false, "post every signal, order, fill and P&L to --channel")
 	channelS := fs.String("channel", macdDefaultChan, "Slack channel for macd_cross")
-	check := fs.Bool("check", false, "read-only: today's state, ATM, MACD so far, funds and holdings; place nothing")
+	check := fs.Bool("check", false, "read-only: today's state, ATM, MACD so far, each broker's funds and holdings; place nothing")
 	replay := fs.String("replay", "", "read-only: the ATM and first crosses for a past day YYYY-MM-DD from Kite candles (unexpired contracts only)")
 	liveDir := fs.String("live-dir", "data/live", "live state")
 	report := fs.String("report", "reports/live_macd.csv", "closed trades")
-	capital := fs.Float64("capital", macdCapital, "₹ per trade")
+	capital := fs.Float64("capital", macdCapital, "₹ per trade per broker (less when the broker has less margin)")
+	brokersS := fs.String("brokers", macdBrokers, "brokers to trade on, comma-separated: zerodha, upstox, fyers")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	var brokers []string
+	for _, b := range strings.Split(*brokersS, ",") {
+		b = strings.TrimSpace(strings.ToLower(b))
+		switch b {
+		case "":
+		case "zerodha", "upstox", "fyers":
+			brokers = append(brokers, b)
+		default:
+			return fmt.Errorf("unknown broker %q", b)
+		}
+	}
+	if len(brokers) == 0 {
+		return errors.New("no --brokers")
+	}
+	cl := &clients{at: map[string]time.Time{}}
 	if *replay != "" || *check {
 		kc, err := kiteClient(ctx)
 		if err != nil {
@@ -144,7 +202,7 @@ func runLiveMACD(ctx context.Context, args []string) error {
 				return err
 			}
 		}
-		return macdLiveCheck(ctx, kc, d, *liveDir, *check)
+		return macdLiveCheck(ctx, kc, cl, brokers, d, *liveDir, *check)
 	}
 	var client *slack.Client
 	var channel string
@@ -172,13 +230,13 @@ func runLiveMACD(ctx context.Context, args []string) error {
 			}
 			continue
 		}
-		r := &macdRun{ctx: ctx, client: client, channel: channel, day: d, capital: *capital,
+		r := &macdRun{ctx: ctx, client: client, channel: channel, day: d, capital: *capital, brokers: brokers, cl: cl,
 			path: filepath.Join(*liveDir, "macd-"+d.String()+".json"), report: *report}
 		err := r.run()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		stbtAlertOnce(ctx, client, channel, filepath.Join(*liveDir, "macd_alert.json"), "serene live macd ("+macdName+", Zerodha)", err)
+		stbtAlertOnce(ctx, client, channel, filepath.Join(*liveDir, "macd_alert.json"), "serene live macd ("+macdName+", "+strings.Join(brokers, "+")+")", err)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "live macd:", err)
 			if err := sleepCtx(ctx, 15*time.Second); err != nil {
@@ -198,18 +256,51 @@ type macdRun struct {
 	channel string
 	day     market.Date
 	capital float64
+	brokers []string
+	cl      *clients
 	path    string
 	report  string
 
 	kc     *kite.Client
 	st     macdLiveState
 	byKey  map[string]kite.Instrument // expiry|strike|right
+	ups    map[string]string          // expiry|strike|right → Upstox instrument key
+	fys    map[string]string          // expiry|strike|right → Fyers ticker
 	ticker *kite.Ticker
 	subbed map[int64]bool
 }
 
 func (r *macdRun) post(text string) { post(r.ctx, r.client, r.channel, text) }
 func (r *macdRun) save() error      { return writeJSONFile(r.path, r.st) }
+
+// broker is one of the accounts, on its stored login.
+func (r *macdRun) broker(name string) (manual.Broker, error) {
+	switch name {
+	case "zerodha":
+		k, err := r.cl.zerodha(r.ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &manual.Zerodha{C: k}, nil
+	case "upstox":
+		u, err := r.cl.upstox(r.ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &manual.Upstox{C: u}, nil
+	case "fyers":
+		f, err := r.cl.fyers(r.ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &manual.Fyers{C: f}, nil
+	}
+	return nil, fmt.Errorf("unknown broker %q", name)
+}
+
+func brokerTitle(name string) string {
+	return map[string]string{"zerodha": "Zerodha", "upstox": "Upstox", "fyers": "Fyers"}[name]
+}
 
 // run runs until the day's legs are all finished, or an error.
 func (r *macdRun) run() error {
@@ -242,17 +333,19 @@ func (r *macdRun) run() error {
 			}
 		}
 	}
-	// a restart in the middle of an order: read what Kite has
+	// a restart in the middle of an order: read what the broker has
 	for i := range r.st.Legs {
-		l := &r.st.Legs[i]
-		switch l.Phase {
-		case mlBuying:
-			if err := r.readBuy(l); err != nil {
-				return err
-			}
-		case mlSelling:
-			if err := r.readSell(l); err != nil {
-				return err
+		for j := range r.st.Legs[i].Trades {
+			t := &r.st.Legs[i].Trades[j]
+			switch t.Phase {
+			case mtBuying:
+				if err := r.readBuy(&r.st.Legs[i], t); err != nil {
+					return err
+				}
+			case mtSelling:
+				if err := r.readSell(t); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -300,15 +393,12 @@ func (r *macdRun) run() error {
 			if m.err != nil {
 				return m.err
 			}
+			ltp := map[int64]float64{}
 			for _, tk := range m.ticks {
-				for i := range r.st.Legs {
-					l := &r.st.Legs[i]
-					if l.Phase == mlOpen && l.TradeToken == tk.Token && tk.LTP >= l.Target-1e-9 {
-						if err := r.sell(l, tk.LTP); err != nil {
-							return err
-						}
-					}
-				}
+				ltp[tk.Token] = tk.LTP
+			}
+			if err := r.targets(ltp); err != nil {
+				return err
 			}
 		case <-clock.C:
 			now := time.Now().In(market.IST)
@@ -324,6 +414,53 @@ func (r *macdRun) run() error {
 	}
 }
 
+// targets sells every open trade whose contract's LTP reached its target.
+func (r *macdRun) targets(ltp map[int64]float64) error {
+	type hit struct {
+		t   *macdTrade
+		b   manual.Broker
+		ltp float64
+	}
+	var hits []hit
+	now := time.Now()
+	for i := range r.st.Legs {
+		for j := range r.st.Legs[i].Trades {
+			t := &r.st.Legs[i].Trades[j]
+			p, ok := ltp[t.Token]
+			if t.Phase != mtOpen || !ok || p < t.Target-1e-9 || now.Before(t.RetryAt) {
+				continue
+			}
+			b, err := r.broker(t.Broker)
+			if err != nil {
+				r.sellTrouble(t, fmt.Sprintf("%s: %v", brokerTitle(t.Broker), err))
+				continue
+			}
+			placed, err := r.placeSell(b, t, p)
+			if err != nil {
+				return err
+			}
+			if placed {
+				hits = append(hits, hit{t, b, p})
+			}
+		}
+	}
+	for _, h := range hits { // every broker's sell goes in before any fill is waited on
+		if err := r.readSell(h.t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *macdRun) sellTrouble(t *macdTrade, why string) {
+	t.RetryAt = time.Now().Add(macdSellRetry)
+	r.post(fmt.Sprintf(":warning: %s %s %s: target reached but no sell: %s; trying again from the next tick after %s",
+		macdName, brokerTitle(t.Broker), t.Name, why, t.RetryAt.In(market.IST).Format("15:04:05")))
+	if err := r.save(); err != nil {
+		fmt.Fprintln(os.Stderr, "macd save:", err)
+	}
+}
+
 func (r *macdRun) loadChain() error {
 	ins, err := r.kc.Instruments(r.ctx, macdExchange)
 	if err != nil {
@@ -335,7 +472,60 @@ func (r *macdRun) loadChain() error {
 			r.byKey[macdKey(i.Expiry, i.Strike, market.Right(i.Type))] = i
 		}
 	}
+	r.ups, r.fys = macdBrokerSymbols(r.ctx, r.cl, r.brokers)
 	return nil
+}
+
+// macdBrokerSymbols is Upstox's instrument keys and Fyers' tickers for the
+// live NIFTY options, when those brokers are traded. A failure leaves the
+// map empty: that broker's buys are then skipped, and the reason posted.
+func macdBrokerSymbols(ctx context.Context, cl *clients, brokers []string) (map[string]string, map[string]string) {
+	ups, fys := map[string]string{}, map[string]string{}
+	for _, b := range brokers {
+		switch b {
+		case "upstox":
+			uc, err := cl.upstox(ctx)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "macd: upstox:", err)
+				continue
+			}
+			cs, err := uc.LiveOptionContracts(ctx, ingest.IndexKeys["NIFTY"], market.Date{})
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "macd: upstox contracts:", err)
+				continue
+			}
+			for _, c := range cs {
+				e, err := market.ParseDate(c.Expiry)
+				if err == nil && (c.Type == "CE" || c.Type == "PE") {
+					ups[macdKey(e, c.Strike, market.Right(c.Type))] = c.Key
+				}
+			}
+		case "fyers":
+			rows, err := fyers.New("", "", nil).SymbolMaster(ctx, "NSE_FO")
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "macd: fyers symbol master:", err)
+				continue
+			}
+			for _, row := range rows {
+				if row.Underlying == "NIFTY" && (row.Right == "CE" || row.Right == "PE") && strings.HasPrefix(row.Ticker, "NSE:") {
+					fys[macdKey(row.Expiry, row.Strike, market.Right(row.Right))] = row.Ticker
+				}
+			}
+		}
+	}
+	return ups, fys
+}
+
+// contract is the contract at expiry, strike and right with each broker's
+// name for it.
+func (r *macdRun) contract(e market.Date, right market.Right) (manual.Contract, kite.Instrument, bool) {
+	k := macdKey(e, r.st.Strike, right)
+	in, ok := r.byKey[k]
+	if !ok {
+		return manual.Contract{}, in, false
+	}
+	return manual.Contract{Expiry: e, Strike: r.st.Strike, Right: string(right), LotSize: in.LotSize, FreezeQty: macdFreeze,
+		Tick: macdTickSize, KiteSymbol: in.Symbol, UpstoxKey: r.ups[k], FyersSymbol: r.fys[k]}, in, true
 }
 
 func macdKey(e market.Date, k float64, right market.Right) string {
@@ -367,8 +557,12 @@ func (r *macdRun) pickATM() (bool, error) {
 	if err := r.save(); err != nil {
 		return false, err
 	}
-	r.post(fmt.Sprintf(":compass: *%s* %s: NIFTY 10:00 open %.2f → ATM *%.0f*, expiry %s (next %s), lot %d. Watching %s and %s for the first 1m MACD(12,26,9) buy cross; ₹%.0f per trade, target +2%%, MIS on Zerodha.",
-		macdName, r.day, st.Open, st.Strike, st.Expiry, st.Next, st.Lot, st.Legs[0].Symbol, st.Legs[1].Symbol, r.capital))
+	var names []string
+	for _, b := range r.brokers {
+		names = append(names, brokerTitle(b))
+	}
+	r.post(fmt.Sprintf(":compass: *%s* %s: NIFTY 10:00 open %.2f → ATM *%.0f*, expiry %s (next %s), lot %d. Watching %s and %s for the first 1m MACD(12,26,9) buy cross; ₹%.0f per trade on each of %s (or its whole margin if less), target +2%%, intraday.",
+		macdName, r.day, st.Open, st.Strike, st.Expiry, st.Next, st.Lot, st.Legs[0].Symbol, st.Legs[1].Symbol, r.capital, strings.Join(names, ", ")))
 	return true, nil
 }
 
@@ -403,17 +597,25 @@ func macdPick(ctx context.Context, kc *kite.Client, byKey map[string]kite.Instru
 func (r *macdRun) subscribe() error {
 	var add []int64
 	for _, l := range r.st.Legs {
-		for _, tok := range []int64{l.Token, l.TradeToken} {
+		toks := []int64{l.Token}
+		for _, t := range l.Trades {
+			toks = append(toks, t.Token)
+		}
+		for _, tok := range toks {
 			if tok != 0 && !r.subbed[tok] {
 				r.subbed[tok] = true
 				add = append(add, tok)
 			}
 		}
 	}
+	if len(add) == 0 {
+		return nil
+	}
 	return r.ticker.Subscribe(r.ctx, add)
 }
 
-// minute runs once just after each minute closes: crosses, then the end of day.
+// minute runs once just after each minute closes: crosses, positions closed
+// elsewhere, the square-off sweep, then the end of day.
 func (r *macdRun) minute(now time.Time) error {
 	m := minuteOfDay(now)
 	for i := range r.st.Legs {
@@ -429,13 +631,20 @@ func (r *macdRun) minute(now time.Time) error {
 			if err := r.save(); err != nil {
 				return err
 			}
-		case l.Phase == mlOpen && m >= macdLiveSweep:
-			if err := r.squaredOff(l); err != nil {
-				return err
+		}
+		for j := range l.Trades {
+			t := &l.Trades[j]
+			if t.Phase != mtOpen {
+				continue
 			}
-		case l.Phase == mlOpen:
-			if err := r.stillHeld(l); err != nil {
-				return err
+			var err error
+			if m >= macdLiveSweep {
+				err = r.squaredOff(t)
+			} else {
+				err = r.stillHeld(t)
+			}
+			if err != nil { // a broker hiccup: try again next minute
+				fmt.Fprintf(os.Stderr, "macd %s %s: %v\n", t.Broker, t.Name, err)
 			}
 		}
 	}
@@ -528,32 +737,35 @@ func (r *macdRun) watch(l *macdLiveLeg, now time.Time) error {
 
 func hhmm(t time.Time) string { return t.In(market.IST).Format("15:04") }
 
-// heldNFO is the net quantity of each NFO symbol Zerodha holds, every product.
-func (r *macdRun) heldNFO() (map[string]int64, map[string]int64, error) {
-	ps, err := r.kc.Positions(r.ctx)
+// macdHeld is the net quantity of each F&O symbol (the broker's name for it)
+// b holds, in every product and in its intraday product.
+func macdHeld(ctx context.Context, b manual.Broker) (map[string]int64, map[string]int64, error) {
+	ps, err := b.Positions(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("kite positions: %w", err)
+		return nil, nil, fmt.Errorf("%s positions: %w", b.Name(), err)
 	}
-	all, mis := map[string]int64{}, map[string]int64{}
+	all, intra := map[string]int64{}, map[string]int64{}
 	for _, p := range ps {
-		if p.Exchange != macdExchange {
-			continue
-		}
 		all[p.Symbol] += p.Qty
-		if p.Product == macdProduct {
-			mis[p.Symbol] += p.Qty
+		if strings.EqualFold(p.Product, b.Product()) {
+			intra[p.Symbol] += p.Qty
 		}
 	}
-	return all, mis, nil
+	return all, intra, nil
 }
 
-// macdLots is how many lots ₹capital (or the account, if less) buys at price.
+// macdLots is how many lots ₹capital buys at price, or, when the account has
+// less, its whole margin with room for the market order to fill a little
+// above price.
 func macdLots(capital, funds, price float64, lot int64) int64 {
-	budget := math.Min(capital, funds*0.98)
-	if price <= 0 || lot <= 0 || budget <= 0 {
+	budget, p := capital, price
+	if funds < capital {
+		budget, p = funds, price*macdMarginPad
+	}
+	if p <= 0 || lot <= 0 || budget <= 0 {
 		return 0
 	}
-	return int64(budget / (price * float64(lot)))
+	return int64(budget / (p * float64(lot)))
 }
 
 // macdSlices splits qty into orders no larger than the freeze quantity, in
@@ -569,97 +781,140 @@ func macdSlices(qty, lot int64) []int64 {
 	return out
 }
 
+// buy places l's buy on every broker, then reads the fills.
 func (r *macdRun) buy(l *macdLiveLeg) error {
-	held, _, err := r.heldNFO()
-	if err != nil {
-		return err
+	l.Phase = mlSignal
+	ltps := map[string]float64{}
+	for _, name := range r.brokers {
+		t := macdTrade{Broker: name, Phase: mtSkipped}
+		l.Trades = append(l.Trades, t)
+		tp := &l.Trades[len(l.Trades)-1]
+		if why := r.placeBuy(l, tp, ltps); why != "" {
+			tp.Phase, tp.Note = mtSkipped, why
+			r.post(fmt.Sprintf(":double_vertical_bar: %s %s %s: MACD buy cross on the %s bar (close ₹%.2f) but no buy: %s.",
+				macdName, brokerTitle(name), l.Symbol, hhmm(l.Cross), l.CrossClose, why))
+		}
+		if err := r.save(); err != nil {
+			return err
+		}
 	}
-	in, ok := r.byKey[macdKey(r.st.Expiry, r.st.Strike, l.Right)]
+	for j := range l.Trades {
+		if l.Trades[j].Phase == mtBuying {
+			if err := r.readBuy(l, &l.Trades[j]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// placeBuy sizes and places one broker's buy, leaving t buying; or it
+// returns why there is none.
+func (r *macdRun) placeBuy(l *macdLiveLeg, t *macdTrade, ltps map[string]float64) string {
+	b, err := r.broker(t.Broker)
+	if err != nil {
+		return err.Error()
+	}
+	held, _, err := macdHeld(r.ctx, b)
+	if err != nil {
+		return err.Error()
+	}
+	c, in, ok := r.contract(r.st.Expiry, l.Right)
 	if !ok {
-		return fmt.Errorf("no %s in the chain", l.Symbol)
+		return "no " + l.Symbol + " in Kite's chain"
+	}
+	sym, err := b.Symbol(c)
+	if err != nil {
+		return err.Error()
 	}
 	why := ""
-	if held[in.Symbol] != 0 {
-		why = fmt.Sprintf("Zerodha already holds %d of %s", held[in.Symbol], in.Symbol)
-		nx, ok := r.byKey[macdKey(r.st.Next, r.st.Strike, l.Right)]
+	if held[sym] != 0 {
+		why = fmt.Sprintf("already holds %d of %s", held[sym], in.Symbol)
+		nc, nin, ok := r.contract(r.st.Next, l.Right)
 		if !ok {
-			return r.skip(l, why+fmt.Sprintf("; Kite lists no %.0f %s for the next expiry %s", r.st.Strike, l.Right, r.st.Next))
+			return why + fmt.Sprintf("; Kite lists no %.0f %s for the next expiry %s", r.st.Strike, l.Right, r.st.Next)
 		}
-		if held[nx.Symbol] != 0 {
-			return r.skip(l, why+fmt.Sprintf(" and %d of the next expiry's %s", held[nx.Symbol], nx.Symbol))
+		nsym, err := b.Symbol(nc)
+		if err != nil {
+			return why + "; " + err.Error()
 		}
-		in, l.Rolled = nx, true
+		if held[nsym] != 0 {
+			return why + fmt.Sprintf(" and %d of the next expiry's %s", held[nsym], nin.Symbol)
+		}
+		c, in, sym, t.Rolled = nc, nin, nsym, true
 	}
 	key := macdExchange + ":" + in.Symbol
-	qs, err := r.kc.Quotes(r.ctx, []string{key})
-	if err != nil {
-		return fmt.Errorf("quote %s: %w", in.Symbol, err)
+	ltp, ok := ltps[key]
+	if !ok {
+		qs, err := r.kc.Quotes(r.ctx, []string{key})
+		if err != nil {
+			return fmt.Sprintf("quote %s: %v", in.Symbol, err)
+		}
+		ltp = qs[key].Last
+		ltps[key] = ltp
 	}
-	ltp := qs[key].Last
-	funds, err := r.kc.EquityFunds(r.ctx)
+	funds, err := b.Funds(r.ctx)
 	if err != nil {
-		return fmt.Errorf("kite funds: %w", err)
+		return fmt.Sprintf("%s funds: %v", t.Broker, err)
 	}
 	lots := macdLots(r.capital, funds, ltp, in.LotSize)
 	if lots < 1 {
-		return r.skip(l, fmt.Sprintf("₹%.0f available buys no lot of %s at ₹%.2f (lot %d)", funds, in.Symbol, ltp, in.LotSize))
+		return fmt.Sprintf("₹%.0f available buys no lot of %s at ₹%.2f (lot %d)", funds, in.Symbol, ltp, in.LotSize)
 	}
-	l.TradeSymbol, l.TradeToken, l.TradeExpiry = in.Symbol, in.Token, in.Expiry
-	l.Qty = lots * in.LotSize
-	l.BuyTag = fmt.Sprintf("macd%s%s", l.Right, strings.ReplaceAll(r.day.String(), "-", ""))
-	l.Phase, l.Note = mlBuying, why
+	t.Name, t.Symbol, t.Token, t.Expiry, t.Lot = in.Symbol, sym, in.Token, c.Expiry, in.LotSize
+	t.Qty = lots * in.LotSize
+	t.BuyTag = fmt.Sprintf("macd%s%s", l.Right, strings.ReplaceAll(r.day.String(), "-", ""))
+	t.Phase, t.Note = mtBuying, why
+	if funds < r.capital {
+		t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" sized on the whole margin ₹%.0f", funds))
+	}
 	if err := r.save(); err != nil { // before the order: a crash after it is read back by tag
-		return err
+		return err.Error()
 	}
-	for _, q := range macdSlices(l.Qty, in.LotSize) {
-		if _, err := r.kc.PlaceOrder(r.ctx, kite.OrderRequest{Exchange: macdExchange, Symbol: in.Symbol, Side: "BUY", Type: "MARKET",
-			Product: macdProduct, Qty: q, Tag: l.BuyTag}); err != nil {
-			r.post(fmt.Sprintf(":x: %s %s: buy order failed: %v", macdName, in.Symbol, err))
-			break // what filled is read below
+	for _, q := range macdSlices(t.Qty, in.LotSize) {
+		if _, err := b.Place(r.ctx, manual.OrderReq{Symbol: sym, Exchange: macdExchange, Product: b.Product(), Side: "BUY",
+			Type: "MARKET", Qty: q, Tag: t.BuyTag}); err != nil {
+			r.post(fmt.Sprintf(":x: %s %s %s: buy order failed: %v", macdName, brokerTitle(t.Broker), in.Symbol, err))
+			break // what filled is read after
 		}
 	}
-	return r.readBuy(l)
+	return ""
 }
 
-func (r *macdRun) skip(l *macdLiveLeg, why string) error {
-	l.Phase, l.Note = mlSkipped, why
-	r.post(fmt.Sprintf(":double_vertical_bar: %s %s: MACD buy cross on the %s bar (close ₹%.2f) but no trade: %s.",
-		macdName, l.Symbol, hhmm(l.Cross), l.CrossClose, why))
-	return r.save()
-}
-
-// tagFills waits for tag's orders to finish and returns the filled quantity,
-// the average price, the orders and the first rejection message.
-func (r *macdRun) tagFills(sym, tag string) (int64, float64, []kite.Order, string, error) {
+// tagFills waits for tag's orders on sym to finish and returns the filled
+// quantity, the average price, the orders' ids, whether any were found and
+// the first rejection message.
+func (r *macdRun) tagFills(b manual.Broker, sym, tag string) (int64, float64, []string, string, error) {
 	deadline := time.Now().Add(macdFillWait)
 	for {
-		ords, err := r.kc.Orders(r.ctx)
+		ords, err := b.Orders(r.ctx)
 		if err != nil {
-			return 0, 0, nil, "", fmt.Errorf("kite orders: %w", err)
+			return 0, 0, nil, "", fmt.Errorf("%s orders: %w", b.Name(), err)
 		}
-		var mine []kite.Order
+		var ids []string
+		var qty int64
+		var val float64
 		pending := false
+		msg := ""
 		for _, o := range ords {
-			if o.Tag == tag && o.Symbol == sym {
-				mine = append(mine, o)
-				switch o.Status {
-				case "COMPLETE", "REJECTED", "CANCELLED":
-				default:
-					pending = true
-				}
+			if o.Tag != tag || o.Symbol != sym {
+				continue
+			}
+			ids = append(ids, o.ID)
+			s, err := b.Order(r.ctx, o.ID)
+			if err != nil {
+				return 0, 0, nil, "", fmt.Errorf("%s order %s: %w", b.Name(), o.ID, err)
+			}
+			if !s.Done {
+				pending = true
+			}
+			qty += s.Filled
+			val += float64(s.Filled) * s.Average
+			if s.Done && s.Filled == 0 && msg == "" {
+				msg = s.Status
 			}
 		}
 		if !pending || time.Now().After(deadline) {
-			var qty int64
-			var val float64
-			msg := ""
-			for _, o := range mine {
-				qty += o.Filled
-				val += float64(o.Filled) * o.Average
-				if o.Status == "REJECTED" && msg == "" {
-					msg = o.StatusMessage
-				}
-			}
 			avg := 0.0
 			if qty > 0 {
 				avg = val / float64(qty)
@@ -667,7 +922,10 @@ func (r *macdRun) tagFills(sym, tag string) (int64, float64, []kite.Order, strin
 			if pending {
 				msg = strings.TrimSpace(msg + " (orders still open after 20s)")
 			}
-			return qty, avg, mine, msg, nil
+			if len(ids) == 0 {
+				msg = "no order reached " + brokerTitle(b.Name())
+			}
+			return qty, avg, ids, msg, nil
 		}
 		if err := sleepCtx(r.ctx, 500*time.Millisecond); err != nil {
 			return 0, 0, nil, "", err
@@ -675,197 +933,241 @@ func (r *macdRun) tagFills(sym, tag string) (int64, float64, []kite.Order, strin
 	}
 }
 
-func (r *macdRun) readBuy(l *macdLiveLeg) error {
-	qty, avg, orders, msg, err := r.tagFills(l.TradeSymbol, l.BuyTag)
+func (r *macdRun) readBuy(l *macdLiveLeg, t *macdTrade) error {
+	b, err := r.broker(t.Broker)
 	if err != nil {
 		return err
 	}
+	qty, avg, ids, msg, err := r.tagFills(b, t.Symbol, t.BuyTag)
+	if err != nil {
+		return err
+	}
+	t.BuyIDs = ids
 	if qty == 0 {
-		l.Phase = mlFailed
-		if len(orders) == 0 {
-			msg = "no buy order reached Zerodha"
-		}
-		l.Note = strings.TrimSpace(l.Note + "; buy: " + msg)
-		r.post(fmt.Sprintf(":x: %s %s: MACD cross on the %s bar but nothing bought: %s", macdName, l.TradeSymbol, hhmm(l.Cross), msg))
+		t.Phase = mtFailed
+		t.Note = strings.TrimSpace(t.Note + "; buy: " + msg)
+		r.post(fmt.Sprintf(":x: %s %s %s: MACD cross on the %s bar but nothing bought: %s", macdName, brokerTitle(t.Broker), t.Name, hhmm(l.Cross), msg))
 		return r.save()
 	}
-	l.Qty, l.Buy, l.BuyAt = qty, avg, time.Now()
-	l.Target = math.Ceil(avg*(1+macdTargetPct)/macdTickSize-1e-6) * macdTickSize
-	l.Phase = mlOpen
+	t.Qty, t.Buy, t.BuyAt = qty, avg, time.Now()
+	t.Target = math.Ceil(avg*(1+macdTargetPct)/macdTickSize-1e-6) * macdTickSize
+	t.Phase = mtOpen
 	if err := r.save(); err != nil {
 		return err
 	}
 	roll := ""
-	if l.Rolled {
-		roll = fmt.Sprintf("\n%s, so bought the next expiry (%s) instead.", l.Note, l.TradeExpiry)
+	if t.Rolled {
+		roll = fmt.Sprintf("\n%s, so bought the next expiry (%s) instead.", brokerTitle(t.Broker)+" "+t.Note, t.Expiry)
 	}
 	part := ""
 	if msg != "" {
 		part = " · " + msg
 	}
-	r.post(fmt.Sprintf(":large_green_circle: *%s BUY %s* %d qty (%d lots) @ ₹%.2f = ₹%.0f · signal: MACD %.2f crossed above signal %.2f on the %s bar (close ₹%.2f) · target ₹%.2f (+2%%), watched live, sold at market%s%s",
-		macdName, l.TradeSymbol, l.Qty, l.Qty/r.lot(l), l.Buy, l.Buy*float64(l.Qty), l.MACD, l.Signal, hhmm(l.Cross), l.CrossClose, l.Target, part, roll))
+	r.post(fmt.Sprintf(":large_green_circle: *%s %s BUY %s* %d qty (%d lots) @ ₹%.2f = ₹%.0f · signal: MACD %.2f crossed above signal %.2f on the %s bar (close ₹%.2f) · target ₹%.2f (+2%%), watched live, sold at market%s%s",
+		macdName, brokerTitle(t.Broker), t.Name, t.Qty, t.Qty/max(t.Lot, 1), t.Buy, t.Buy*float64(t.Qty), l.MACD, l.Signal, hhmm(l.Cross), l.CrossClose, t.Target, part, roll))
 	if r.ticker != nil {
 		return r.subscribe()
 	}
 	return nil
 }
 
-func (r *macdRun) lot(l *macdLiveLeg) int64 {
-	if in, ok := r.byKey[macdKey(l.TradeExpiry, r.st.Strike, l.Right)]; ok && in.LotSize > 0 {
-		return in.LotSize
-	}
-	return max(r.st.Lot, 1)
-}
-
-// sell squares off l at market once its LTP reaches the target.
-func (r *macdRun) sell(l *macdLiveLeg, ltp float64) error {
-	_, mis, err := r.heldNFO()
+// placeSell puts in t's target sell at market; false when none went in.
+func (r *macdRun) placeSell(b manual.Broker, t *macdTrade, ltp float64) (bool, error) {
+	_, intra, err := macdHeld(r.ctx, b)
 	if err != nil {
-		return err
+		r.sellTrouble(t, err.Error())
+		return false, nil
 	}
-	qty := min(l.Qty, mis[l.TradeSymbol])
+	qty := min(t.Qty, intra[t.Symbol])
 	if qty <= 0 {
-		return r.outside(l, mis[l.TradeSymbol])
+		return false, r.outside(b, t, intra[t.Symbol])
 	}
-	l.SellTag = fmt.Sprintf("macdx%s%s", l.Right, strings.ReplaceAll(r.day.String(), "-", ""))
-	l.Phase, l.SellQty = mlSelling, qty
-	l.Note = strings.TrimSpace(l.Note + fmt.Sprintf(" target seen at LTP ₹%.2f", ltp))
+	t.SellTag = fmt.Sprintf("macdx%s%s", strings.TrimPrefix(t.BuyTag, "macd")[:2], strings.ReplaceAll(r.day.String(), "-", ""))
+	t.Phase, t.SellQty = mtSelling, qty
+	t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" target seen at LTP ₹%.2f", ltp))
 	if err := r.save(); err != nil {
-		return err
+		return false, err
 	}
-	for _, q := range macdSlices(qty, r.lot(l)) {
-		if _, err := r.kc.PlaceOrder(r.ctx, kite.OrderRequest{Exchange: macdExchange, Symbol: l.TradeSymbol, Side: "SELL", Type: "MARKET",
-			Product: macdProduct, Qty: q, Tag: l.SellTag}); err != nil {
-			r.post(fmt.Sprintf(":x: %s %s: target sell order failed: %v", macdName, l.TradeSymbol, err))
+	for _, q := range macdSlices(qty, max(t.Lot, 1)) {
+		if _, err := b.Place(r.ctx, manual.OrderReq{Symbol: t.Symbol, Exchange: macdExchange, Product: b.Product(), Side: "SELL",
+			Type: "MARKET", Qty: q, Tag: t.SellTag}); err != nil {
+			r.post(fmt.Sprintf(":x: %s %s %s: target sell order failed: %v", macdName, brokerTitle(t.Broker), t.Name, err))
 			break
 		}
 	}
-	return r.readSell(l)
+	return true, nil
 }
 
-func (r *macdRun) readSell(l *macdLiveLeg) error {
-	qty, avg, _, msg, err := r.tagFills(l.TradeSymbol, l.SellTag)
+func (r *macdRun) readSell(t *macdTrade) error {
+	b, err := r.broker(t.Broker)
 	if err != nil {
 		return err
 	}
+	qty, avg, ids, msg, err := r.tagFills(b, t.Symbol, t.SellTag)
+	if err != nil {
+		return err
+	}
+	t.SellIDs = ids
 	if qty == 0 {
-		// back to watching: the next tick at the target tries again
-		l.Phase, l.SellTag = mlOpen, ""
-		r.post(fmt.Sprintf(":warning: %s %s: target sell not filled (%s); will try again on the next tick at ₹%.2f", macdName, l.TradeSymbol, msg, l.Target))
-		return r.save()
+		// back to watching: a later tick at the target tries again
+		t.Phase = mtOpen
+		r.sellTrouble(t, "not filled ("+msg+")")
+		return nil
 	}
-	if qty < l.Qty {
-		r.post(fmt.Sprintf(":warning: %s %s: sold %d of %d; the rest is left to Zerodha's MIS square-off (%s)", macdName, l.TradeSymbol, qty, l.Qty, msg))
+	if qty < t.Qty {
+		r.post(fmt.Sprintf(":warning: %s %s %s: sold %d of %d; the rest is left to the intraday square-off (%s)", macdName, brokerTitle(t.Broker), t.Name, qty, t.Qty, msg))
 	}
-	return r.closed(l, avg, qty, "target")
+	return r.closed(b, t, avg, qty, "target", ids)
 }
 
-// stillHeld notices a position closed outside serene (by hand on Kite).
-func (r *macdRun) stillHeld(l *macdLiveLeg) error {
-	_, mis, err := r.heldNFO()
+// stillHeld notices a position closed outside serene (by hand, or the
+// broker's own square-off before the sweep).
+func (r *macdRun) stillHeld(t *macdTrade) error {
+	b, err := r.broker(t.Broker)
 	if err != nil {
 		return err
 	}
-	if mis[l.TradeSymbol] <= 0 {
-		return r.outside(l, mis[l.TradeSymbol])
+	_, intra, err := macdHeld(r.ctx, b)
+	if err != nil {
+		return err
+	}
+	if intra[t.Symbol] <= 0 {
+		return r.outside(b, t, intra[t.Symbol])
 	}
 	return nil
 }
 
-// outside closes l at the average of today's MIS sells not tagged by serene.
-func (r *macdRun) outside(l *macdLiveLeg, held int64) error {
-	avg, qty, err := r.otherSells(l)
+// outside closes t at the average of today's intraday sells not tagged by serene.
+func (r *macdRun) outside(b manual.Broker, t *macdTrade, held int64) error {
+	avg, qty, ids, err := r.otherSells(b, t)
 	if err != nil {
 		return err
 	}
 	if qty == 0 {
-		l.Phase, l.Exit, l.Note = mlDone, "outside", strings.TrimSpace(l.Note+fmt.Sprintf(" Zerodha MIS holds %d, no sell found", held))
-		r.post(fmt.Sprintf(":warning: %s %s: Zerodha MIS no longer holds it (%d) and no sell was found; stopped watching. Check Zerodha.", macdName, l.TradeSymbol, held))
+		t.Phase, t.Exit, t.Note = mtDone, "outside", strings.TrimSpace(t.Note+fmt.Sprintf(" %s intraday holds %d, no sell found", t.Broker, held))
+		r.post(fmt.Sprintf(":warning: %s %s %s: the intraday position is gone (%d) and no sell was found; stopped watching. Check %s.",
+			macdName, brokerTitle(t.Broker), t.Name, held, brokerTitle(t.Broker)))
 		return r.save()
 	}
-	return r.closed(l, avg, qty, "outside")
+	return r.closed(b, t, avg, qty, "outside", ids)
 }
 
-// squaredOff closes l after Zerodha's MIS square-off.
-func (r *macdRun) squaredOff(l *macdLiveLeg) error {
-	_, mis, err := r.heldNFO()
+// squaredOff closes t after the broker's intraday square-off.
+func (r *macdRun) squaredOff(t *macdTrade) error {
+	b, err := r.broker(t.Broker)
 	if err != nil {
 		return err
 	}
-	if mis[l.TradeSymbol] > 0 {
-		l.Phase, l.Note = mlFailed, strings.TrimSpace(l.Note+fmt.Sprintf(" still %d MIS at 15:25", mis[l.TradeSymbol]))
-		r.post(fmt.Sprintf(":rotating_light: %s %s: Zerodha MIS still holds %d at 15:25, after the square-off time. Check Zerodha now.", macdName, l.TradeSymbol, mis[l.TradeSymbol]))
+	_, intra, err := macdHeld(r.ctx, b)
+	if err != nil {
+		return err
+	}
+	if intra[t.Symbol] > 0 {
+		t.Phase, t.Note = mtFailed, strings.TrimSpace(t.Note+fmt.Sprintf(" still %d intraday at 15:29", intra[t.Symbol]))
+		r.post(fmt.Sprintf(":rotating_light: %s %s %s: still holds %d intraday at 15:29, after the square-off time. Check %s now.",
+			macdName, brokerTitle(t.Broker), t.Name, intra[t.Symbol], brokerTitle(t.Broker)))
 		return r.save()
 	}
-	avg, qty, err := r.otherSells(l)
+	avg, qty, ids, err := r.otherSells(b, t)
 	if err != nil {
 		return err
 	}
 	if qty == 0 {
-		return r.outside(l, 0)
+		return r.outside(b, t, 0)
 	}
-	return r.closed(l, avg, qty, "squareoff")
+	return r.closed(b, t, avg, qty, "squareoff", ids)
 }
 
-// otherSells is today's filled MIS sells of l's contract that aren't serene's target sell.
-func (r *macdRun) otherSells(l *macdLiveLeg) (float64, int64, error) {
-	ords, err := r.kc.Orders(r.ctx)
+// otherSells is today's filled intraday sells of t's contract that aren't
+// serene's target sell.
+func (r *macdRun) otherSells(b manual.Broker, t *macdTrade) (float64, int64, []string, error) {
+	fills, err := b.Fills(r.ctx)
 	if err != nil {
-		return 0, 0, fmt.Errorf("kite orders: %w", err)
+		return 0, 0, nil, fmt.Errorf("%s fills: %w", b.Name(), err)
+	}
+	ours := map[string]bool{}
+	for _, id := range t.SellIDs {
+		ours[id] = true
 	}
 	var qty int64
 	var val float64
-	for _, o := range ords {
-		if o.Symbol == l.TradeSymbol && o.Side == "SELL" && o.Product == macdProduct && o.Filled > 0 && (l.SellTag == "" || o.Tag != l.SellTag) {
-			qty += o.Filled
-			val += float64(o.Filled) * o.Average
+	var ids []string
+	for _, f := range fills {
+		if f.Symbol == t.Symbol && f.Side == "SELL" && strings.EqualFold(f.Product, b.Product()) && f.Qty > 0 && !ours[f.OrderID] {
+			qty += f.Qty
+			val += float64(f.Qty) * f.Price
+			ids = append(ids, f.OrderID)
 		}
 	}
 	if qty == 0 {
-		return 0, 0, nil
+		return 0, 0, nil, nil
 	}
-	return val / float64(qty), min(qty, l.Qty), nil
+	return val / float64(qty), min(qty, t.Qty), ids, nil
 }
 
-// closed records l's exit, its charges from Kite's contract note, posts the
-// result and appends it to the report.
-func (r *macdRun) closed(l *macdLiveLeg, avg float64, qty int64, how string) error {
-	l.Phase, l.Exit, l.Sell, l.SellAt, l.SellQty = mlDone, how, avg, time.Now(), qty
-	if ords, err := r.kc.Orders(r.ctx); err == nil {
-		var mine []kite.Order
-		for _, o := range ords {
-			if o.Symbol == l.TradeSymbol && o.Filled > 0 && (o.Tag == l.BuyTag || o.Side == "SELL") {
-				mine = append(mine, o)
+// closed records t's exit, its charges from the broker (none on Fyers),
+// posts the result and appends it to the report.
+func (r *macdRun) closed(b manual.Broker, t *macdTrade, avg float64, qty int64, how string, sellIDs []string) error {
+	t.Phase, t.Exit, t.Sell, t.SellAt, t.SellQty = mtDone, how, avg, time.Now(), qty
+	want := map[string]bool{}
+	for _, id := range append(append([]string{}, t.BuyIDs...), sellIDs...) {
+		want[id] = true
+	}
+	if fills, err := b.Fills(r.ctx); err == nil {
+		var mine []manual.Fill
+		for _, f := range fills {
+			if want[f.OrderID] {
+				mine = append(mine, f)
 			}
 		}
-		if ch, err := r.kc.OrderCharges(r.ctx, mine); err == nil {
-			for _, c := range ch {
-				l.Charges += c
+		if ch, err := b.Charges(r.ctx, mine); err == nil {
+			for _, f := range mine {
+				if c, ok := ch[f.OrderID]; ok {
+					t.Charges += c
+					t.Priced = true
+				}
 			}
 		} else {
 			fmt.Fprintln(os.Stderr, "macd charges:", err)
 		}
+	} else {
+		fmt.Fprintln(os.Stderr, "macd fills:", err)
 	}
 	if err := r.save(); err != nil {
 		return err
 	}
-	gross := (l.Sell - l.Buy) * float64(qty)
-	net := gross - l.Charges
-	what := map[string]string{"target": "target hit, sold at market", "squareoff": "target not hit; Zerodha's MIS square-off",
+	gross := (t.Sell - t.Buy) * float64(qty)
+	net := gross - t.Charges
+	what := map[string]string{"target": "target hit, sold at market", "squareoff": "target not hit; intraday square-off",
 		"outside": "closed outside serene"}[how]
 	icon := ":dart:"
 	if how != "target" {
 		icon = ":checkered_flag:"
 	}
-	r.post(fmt.Sprintf("%s *%s SELL %s* %d qty @ ₹%.2f (%s) · bought ₹%.2f at %s, %+.2f%% · gross ₹%.0f, charges ₹%.0f, *net ₹%.0f*",
-		icon, macdName, l.TradeSymbol, qty, l.Sell, what, l.Buy, l.BuyAt.In(market.IST).Format("15:04:05"), (l.Sell/l.Buy-1)*100, gross, l.Charges, net))
+	charges := fmt.Sprintf("charges ₹%.0f, *net ₹%.0f*", t.Charges, net)
+	if !t.Priced {
+		charges = fmt.Sprintf("charges not priced, *net before charges ₹%.0f*", gross)
+	}
+	r.post(fmt.Sprintf("%s *%s %s SELL %s* %d qty @ ₹%.2f (%s) · bought ₹%.2f at %s, %+.2f%% · gross ₹%.0f, %s",
+		icon, macdName, brokerTitle(t.Broker), t.Name, qty, t.Sell, what, t.Buy, t.BuyAt.In(market.IST).Format("15:04:05"), (t.Sell/t.Buy-1)*100, gross, charges))
 	f := func(v float64) string { return fmt.Sprintf("%.2f", v) }
-	row := []string{r.day.String(), string(l.Right), l.Symbol, l.TradeSymbol, fmt.Sprint(l.Rolled), hhmm(l.Cross), fmt.Sprint(qty),
-		f(l.Buy), l.BuyAt.In(market.IST).Format("15:04:05"), f(l.Target), f(l.Sell), l.SellAt.In(market.IST).Format("15:04:05"), how,
-		f(gross), f(l.Charges), f(net)}
-	if err := appendCSVRow(r.report, []string{"day", "right", "signal_symbol", "trade_symbol", "rolled", "cross_bar", "qty",
-		"buy", "buy_at", "target", "sell", "sell_at", "exit", "gross", "charges", "net"}, row); err != nil {
+	var leg *macdLiveLeg
+	for i := range r.st.Legs {
+		for j := range r.st.Legs[i].Trades {
+			if &r.st.Legs[i].Trades[j] == t {
+				leg = &r.st.Legs[i]
+			}
+		}
+	}
+	right, signal, cross := "", "", ""
+	if leg != nil {
+		right, signal, cross = string(leg.Right), leg.Symbol, hhmm(leg.Cross)
+	}
+	row := []string{r.day.String(), t.Broker, right, signal, t.Name, fmt.Sprint(t.Rolled), cross, fmt.Sprint(qty),
+		f(t.Buy), t.BuyAt.In(market.IST).Format("15:04:05"), f(t.Target), f(t.Sell), t.SellAt.In(market.IST).Format("15:04:05"), how,
+		f(gross), f(t.Charges), fmt.Sprint(t.Priced), f(net)}
+	if err := appendCSVRow(r.report, []string{"day", "broker", "right", "signal_symbol", "trade_symbol", "rolled", "cross_bar", "qty",
+		"buy", "buy_at", "target", "sell", "sell_at", "exit", "gross", "charges", "charges_priced", "net"}, row); err != nil {
 		fmt.Fprintln(os.Stderr, "macd report:", err)
 	}
 	return nil
@@ -879,26 +1181,32 @@ func (r *macdRun) summary() {
 	var parts []string
 	var net float64
 	for _, l := range r.st.Legs {
-		switch l.Phase {
-		case mlDone:
-			n := (l.Sell-l.Buy)*float64(l.SellQty) - l.Charges
-			net += n
-			parts = append(parts, fmt.Sprintf("%s ₹%.2f→₹%.2f (%s) net ₹%.0f", l.TradeSymbol, l.Buy, l.Sell, l.Exit, n))
-		default:
+		if l.Phase != mlSignal {
 			parts = append(parts, fmt.Sprintf("%s %s %s", l.Symbol, l.Phase, l.Note))
+			continue
+		}
+		for _, t := range l.Trades {
+			switch t.Phase {
+			case mtDone:
+				n := (t.Sell-t.Buy)*float64(t.SellQty) - t.Charges
+				net += n
+				parts = append(parts, fmt.Sprintf("%s %s ₹%.2f→₹%.2f (%s) net ₹%.0f", brokerTitle(t.Broker), t.Name, t.Buy, t.Sell, t.Exit, n))
+			default:
+				parts = append(parts, fmt.Sprintf("%s %s %s %s", brokerTitle(t.Broker), l.Symbol, t.Phase, t.Note))
+			}
 		}
 	}
-	r.post(fmt.Sprintf(":bar_chart: *%s %s done* · %s · day net ₹%.0f", macdName, r.day, strings.Join(parts, " · "), net))
+	r.post(fmt.Sprintf(":bar_chart: *%s %s done* · %s · day net ₹%.0f (Fyers before charges)", macdName, r.day, strings.Join(parts, " · "), net))
 }
 
 // macdLiveCheck prints the day's ATM and MACD crosses so far, and (today)
-// the live state, funds and holdings. It places nothing.
-func macdLiveCheck(ctx context.Context, kc *kite.Client, d market.Date, liveDir string, today bool) error {
+// the live state and each broker's funds and holdings. It places nothing.
+func macdLiveCheck(ctx context.Context, kc *kite.Client, cl *clients, brokers []string, d market.Date, liveDir string, today bool) error {
 	ins, err := kc.Instruments(ctx, macdExchange)
 	if err != nil {
 		return err
 	}
-	r := &macdRun{ctx: ctx, kc: kc, day: d}
+	r := &macdRun{ctx: ctx, kc: kc, cl: cl, brokers: brokers, day: d}
 	r.byKey = map[string]kite.Instrument{}
 	for _, i := range ins {
 		if i.Name == "NIFTY" && (i.Type == "CE" || i.Type == "PE") {
@@ -912,6 +1220,7 @@ func macdLiveCheck(ctx context.Context, kc *kite.Client, d market.Date, liveDir 
 	if st == nil {
 		fmt.Println("no NIFTY 10:00 bar yet for", d)
 	} else {
+		r.st = *st
 		fmt.Printf("%s: NIFTY 10:00 open %.2f → ATM %.0f, expiry %s (next %s), lot %d\n", d, st.Open, st.Strike, st.Expiry, st.Next, st.Lot)
 		now := time.Now()
 		if end := d.At(15, 30); now.After(end) {
@@ -948,25 +1257,47 @@ func macdLiveCheck(ctx context.Context, kc *kite.Client, d market.Date, liveDir 
 	} else if ok {
 		fmt.Printf("state: strike %.0f done %v\n", ls.Strike, ls.Done)
 		for _, l := range ls.Legs {
-			fmt.Printf("  %s %s %s qty %d buy %.2f target %.2f sell %.2f exit %s %s\n", l.Symbol, l.Phase, l.TradeSymbol, l.Qty, l.Buy, l.Target, l.Sell, l.Exit, l.Note)
+			fmt.Printf("  %s %s %s\n", l.Symbol, l.Phase, l.Note)
+			for _, t := range l.Trades {
+				fmt.Printf("    %s %s %s qty %d buy %.2f target %.2f sell %.2f exit %s %s\n", t.Broker, t.Phase, t.Name, t.Qty, t.Buy, t.Target, t.Sell, t.Exit, t.Note)
+			}
 		}
 	} else {
 		fmt.Println("state: none for", d)
 	}
-	funds, err := kc.EquityFunds(ctx)
-	if err != nil {
-		return err
-	}
-	held, mis, err := r.heldNFO()
-	if err != nil {
-		return err
-	}
-	fmt.Printf("funds ₹%.0f\n", funds)
-	if st != nil {
+	r.ups, r.fys = macdBrokerSymbols(ctx, cl, brokers)
+	for _, name := range brokers {
+		b, err := r.broker(name)
+		if err != nil {
+			fmt.Printf("%s: %v\n", name, err)
+			continue
+		}
+		funds, err := b.Funds(ctx)
+		if err != nil {
+			fmt.Printf("%s funds: %v\n", name, err)
+		} else {
+			fmt.Printf("%s funds ₹%.0f\n", name, funds)
+		}
+		held, intra, err := macdHeld(ctx, b)
+		if err != nil {
+			fmt.Printf("%s: %v\n", name, err)
+			continue
+		}
+		if st == nil {
+			continue
+		}
 		for _, l := range st.Legs {
-			fmt.Printf("  Zerodha holds %s: %d (MIS %d)\n", l.Symbol, held[l.Symbol], mis[l.Symbol])
-			if nx, ok := r.byKey[macdKey(st.Next, st.Strike, l.Right)]; ok {
-				fmt.Printf("  Zerodha holds %s: %d (MIS %d)\n", nx.Symbol, held[nx.Symbol], mis[nx.Symbol])
+			for _, e := range []market.Date{st.Expiry, st.Next} {
+				c, in, ok := r.contract(e, l.Right)
+				if !ok {
+					continue
+				}
+				sym, err := b.Symbol(c)
+				if err != nil {
+					fmt.Printf("  %s: %v\n", in.Symbol, err)
+					continue
+				}
+				fmt.Printf("  holds %s (%s): %d (intraday %d)\n", in.Symbol, sym, held[sym], intra[sym])
 			}
 		}
 	}

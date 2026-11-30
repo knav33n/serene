@@ -1,0 +1,29 @@
+/* The live strategy pages, on manual.css's desk. */
+.scards { display: grid; grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 1fr)); gap: 16px; }
+.scard { position: relative; overflow: hidden; display: grid; gap: 8px; align-content: start;
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 16px; padding: 18px 20px; box-shadow: var(--glow); }
+.scard.lead::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--accent); }
+.scard .k { font-size: 11px; text-transform: uppercase; letter-spacing: .09em; color: var(--ink-3); font-weight: 600; }
+.scard .v { font: 720 22px/1.1 var(--display); font-stretch: 85%; font-variant-numeric: tabular-nums; }
+.scard.lead .v { font-size: clamp(30px, 4vw, 42px); font-weight: 780; font-stretch: 80%; }
+.about { color: var(--ink-2); max-width: 80ch; margin: 0; }
+
+.mside { font: 600 11px/1 var(--mono); text-transform: uppercase; letter-spacing: .06em; padding: 4px 7px; border-radius: 5px; }
+.mside.long { background: var(--ce-soft); color: var(--ce); } .mside.short { background: var(--pe-soft); color: var(--pe); }
+
+.strats { display: grid; gap: 8px; }
+.strat { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; background: var(--panel); border: 1px solid var(--rule);
+  border-radius: 12px; padding: 11px 14px; }
+.strat .sstat { font-weight: 500; overflow-wrap: anywhere; }
+.strat.halted { border-color: var(--live); } .strat.halted .sstat { color: var(--live); font-weight: 600; }
+.why { max-width: 42ch; overflow-wrap: anywhere; }
+
+.pagetabs { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.pagetabs a { padding: 6px 12px; border-radius: 8px; font: 650 14px/1 var(--display); font-stretch: 88%; color: var(--ink-3); text-decoration: none; }
+.pagetabs a:hover { color: var(--ink); background: var(--hover); }
+.pagetabs a[aria-current="page"] { color: var(--accent); background: var(--accent-soft); }
+
+@media (max-width: 760px) {
+  .scards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .scard.lead { grid-column: 1 / -1; }
+}

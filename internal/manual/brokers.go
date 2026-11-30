@@ -126,7 +126,7 @@ func (z *Zerodha) Orders(ctx context.Context) ([]Order, error) {
 
 func (z *Zerodha) Place(ctx context.Context, o OrderReq) (string, error) {
 	return z.C.PlaceOrder(ctx, kite.OrderRequest{Exchange: o.Exchange, Symbol: o.Symbol, Side: o.Side, Type: o.Type,
-		Product: o.Product, Qty: o.Qty, Price: o.Price, Tag: Tag})
+		Product: o.Product, Qty: o.Qty, Price: o.Price, Tag: o.tag()})
 }
 
 func (z *Zerodha) Cancel(ctx context.Context, id string) error { return z.C.CancelOrder(ctx, id) }
@@ -255,7 +255,7 @@ func (u *Upstox) Orders(ctx context.Context) ([]Order, error) {
 
 func (u *Upstox) Place(ctx context.Context, o OrderReq) (string, error) {
 	return u.C.PlaceOrder(ctx, upstox.OrderRequest{Instrument: o.Symbol, Side: o.Side, Type: o.Type, Product: o.Product,
-		Qty: o.Qty, Price: o.Price, Tag: Tag})
+		Qty: o.Qty, Price: o.Price, Tag: o.tag()})
 }
 
 func (u *Upstox) Cancel(ctx context.Context, id string) error { return u.C.CancelOrder(ctx, id) }

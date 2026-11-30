@@ -111,7 +111,7 @@ func (f *Fyers) Orders(ctx context.Context) ([]Order, error) {
 
 func (f *Fyers) Place(ctx context.Context, o OrderReq) (string, error) {
 	return f.C.PlaceOrder(ctx, fyers.OrderRequest{Symbol: o.Symbol, Side: o.Side, Type: o.Type, Product: o.Product,
-		Qty: o.Qty, Price: o.Price, Tag: Tag})
+		Qty: o.Qty, Price: o.Price, Tag: o.tag()})
 }
 
 func (f *Fyers) Cancel(ctx context.Context, id string) error { return f.C.CancelOrder(ctx, id) }

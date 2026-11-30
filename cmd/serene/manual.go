@@ -184,8 +184,8 @@ func runManual(ctx context.Context, args []string) error {
 	targetsPath := fs.String("targets", "data/manual/targets.json", "the targets being watched, kept across restarts")
 	ledgerPath := fs.String("ledger", "data/manual/ledger.json", "each day's manual nets by broker (the page's card) and its one trade")
 	wait := fs.Duration("limit-wait", 60*time.Second, "how long a LIMIT buy waits before what's left is cancelled")
-	liveDir := fs.String("live-dir", "data/live", "the live MCX strategies' state, for the Gold & Silver page")
-	mcxReport := fs.String("mcx-report", "reports/live_mcx.csv", "the live MCX strategies' closed trades, for the Gold & Silver page")
+	liveDir := fs.String("live-dir", "data/live", "the live strategies' state, for their pages")
+	reportsDir := fs.String("reports", "reports", "the live strategies' closed-trade reports (live_<name>.csv), for their pages")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -276,7 +276,9 @@ func runManual(ctx context.Context, args []string) error {
 		}
 	}
 	srv := &manual.Server{Addr: *addr, Public: *public, Gate: gate, Desk: desk, UI: web.Dist(), Log: logf,
-		MCX: func(ctx context.Context) (any, error) { return mcxPageData(ctx, cl.zerodha, *liveDir, *mcxReport) }}
+		Strategy: func(ctx context.Context, name string) (any, error) {
+			return stratPageData(ctx, cl.zerodha, name, *liveDir, *reportsDir)
+		}}
 	if slackActions != nil {
 		srv.Slack = slackActions
 		if *dryRun {
