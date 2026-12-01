@@ -232,11 +232,11 @@ func stratMACD(p *stratPage, liveDir, report string, now time.Time) ([]string, e
 	p.Status = append(p.Status, stratPageStatus{Label: "today", Status: fmt.Sprintf("NIFTY 10:00 open %.2f → ATM %.0f, expiry %s", st.Open, st.Strike, st.Expiry)})
 	var want []string
 	for _, l := range st.Legs {
-		s := map[string]string{mlWatch: "watching for the first MACD buy cross", mlNone: "no cross by 15:15", mlMissed: "missed: " + l.Note}[l.Phase]
+		s := map[string]string{mlWatch: "watching for the first MACD buy cross", mlNone: "no trade: " + l.Note, mlMissed: "missed: " + l.Note}[l.Phase]
 		if l.Phase == mlSignal {
 			var parts []string
 			for _, t := range l.Trades {
-				x := brokerTitle(t.Broker) + " " + t.Phase
+				x := strings.TrimSpace(brokerTitle(t.Broker)+" "+t.Kind+" "+t.Name) + " " + t.Phase
 				switch t.Phase {
 				case mtOpen, mtSelling:
 					x += fmt.Sprintf(" %d @ ₹%.2f, target ₹%.2f", t.Qty, t.Buy, t.Target)

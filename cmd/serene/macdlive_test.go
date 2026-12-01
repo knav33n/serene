@@ -11,17 +11,27 @@ import (
 func TestMacdLots(t *testing.T) {
 	for _, c := range []struct {
 		capital, funds, price float64
-		lot, want             int64
+		lot                   int64
+		atm, itm              int64
 	}{
-		{300000, 1e7, 100, 65, 46},    // 46×65×100 = 2.99L
-		{300000, 100000, 100, 65, 15}, // whole margin 1L at 101: 15.2 lots
-		{300000, 99000, 100, 65, 15},  // 99k at 101: 15.08
-		{300000, 1e7, 5000, 65, 0},
-		{300000, 1e7, 0, 65, 0},
+		{300000, 400000, 100, 65, 46, 0},   // ₹3L at 100: 46×65×100 = 2.99L
+		{300000, 100000, 100, 65, 15, 0},   // whole margin 1L at 101: 15.2 lots
+		{300000, 99000, 100, 65, 15, 0},    // 99k at 101: 15.08
+		{300000, 500000, 100, 65, 46, 0},   // ₹5L exactly: no split
+		{300000, 1000000, 100, 65, 76, 76}, // ₹10L: ₹5L each at 101 = 76.2 lots
+		{300000, 400000, 5000, 65, 0, 0},
+		{300000, 400000, 0, 65, 0, 0},
 	} {
-		if got := macdLots(c.capital, c.funds, c.price, c.lot); got != c.want {
-			t.Errorf("macdLots(%v,%v,%v,%d) = %d, want %d", c.capital, c.funds, c.price, c.lot, got, c.want)
+		a, i, pad := macdBudgets(c.capital, c.funds)
+		if got := macdLots(a, c.price, c.lot, pad); got != c.atm {
+			t.Errorf("funds %v price %v: ATM %d lots, want %d", c.funds, c.price, got, c.atm)
 		}
+		if got := macdLots(i, c.price, c.lot, pad); got != c.itm {
+			t.Errorf("funds %v price %v: ITM %d lots, want %d", c.funds, c.price, got, c.itm)
+		}
+	}
+	if macdITM(26000, "CE") != 25900 || macdITM(26000, "PE") != 26100 {
+		t.Error("ITM strikes")
 	}
 }
 

@@ -25,11 +25,16 @@ import (
 // 10:00 minute bar's open rounded to 100, fixed for the day, nearest expiry.
 // On each contract's 1-minute chart, buy at the first bullish MACD(12,26,9)
 // cross (MACD line closes above the signal line) of a bar starting at or
-// after 10:00. One trade per contract per day, on each of Zerodha, Upstox
-// and Fyers (user, 2026-11-30). If a broker already holds the contract (any
-// product: stbt's straddle, a manual trade), that broker buys the same
-// strike and right in the next expiry instead. ₹3L per trade per broker, or
-// the broker's whole available margin when it has less (user). Target +2% on
+// after 10:00. One trade a day (user, 2026-12-01): whichever of CE and PE
+// crosses first is bought and the other stops watching; when both first
+// cross on the same bar, the larger MACD−signal gap wins (user). The trade
+// goes on each of Zerodha, Upstox and Fyers (user, 2026-11-30). If a broker
+// already holds a contract (any product: stbt's straddle, a manual trade),
+// that broker buys the same strike and right in the next expiry instead.
+// ₹3L per broker, or the broker's whole available margin when it has less
+// (user); when the margin is above ₹5L, the whole margin goes in, half on the
+// ATM and half on the contract one strike (100) in the money (user,
+// 2026-12-01; the signal is still the ATM chart's). Target +2% on
 // each broker's average fill, watched on Kite's websocket and sold at MARKET
 // when the LTP reaches it; no target order rests at the exchange. Intraday
 // product on each (Zerodha MIS, Upstox I, Fyers INTRADAY): with no stop and
@@ -62,7 +67,9 @@ const (
 	macdFillWait      = 20 * time.Second
 	macdMinuteSettled = 3 * time.Second
 	macdSellRetry     = 15 * time.Second
-	macdMarginPad     = 1.01 // sizing on the whole margin allows this much slippage
+	macdMarginPad     = 1.01     // sizing on the whole margin allows this much slippage
+	macdSplitAbove    = 500000.0 // ₹ margin above which it's split ATM + ITM
+	macdITMSteps      = 1        // ITM strike: this many strike steps in the money
 )
 
 // Leg phases (the signal on one contract).
@@ -113,9 +120,11 @@ type macdLiveLeg struct {
 
 // macdTrade is one broker's trade on a leg's signal.
 type macdTrade struct {
-	Broker string `json:"broker"`
-	Phase  string `json:"phase"`
-	Note   string `json:"note,omitempty"`
+	Broker string  `json:"broker"`
+	Kind   string  `json:"kind,omitempty"`   // ATM or ITM
+	Strike float64 `json:"strike,omitempty"` // of the contract bought
+	Phase  string  `json:"phase"`
+	Note   string  `json:"note,omitempty"`
 
 	Name    string      `json:"name"`   // Kite's trading symbol of the contract bought
 	Symbol  string      `json:"symbol"` // what the broker's orders call it
@@ -518,14 +527,22 @@ func macdBrokerSymbols(ctx context.Context, cl *clients, brokers []string) (map[
 
 // contract is the contract at expiry, strike and right with each broker's
 // name for it.
-func (r *macdRun) contract(e market.Date, right market.Right) (manual.Contract, kite.Instrument, bool) {
-	k := macdKey(e, r.st.Strike, right)
+func (r *macdRun) contract(e market.Date, strike float64, right market.Right) (manual.Contract, kite.Instrument, bool) {
+	k := macdKey(e, strike, right)
 	in, ok := r.byKey[k]
 	if !ok {
 		return manual.Contract{}, in, false
 	}
-	return manual.Contract{Expiry: e, Strike: r.st.Strike, Right: string(right), LotSize: in.LotSize, FreezeQty: macdFreeze,
+	return manual.Contract{Expiry: e, Strike: strike, Right: string(right), LotSize: in.LotSize, FreezeQty: macdFreeze,
 		Tick: macdTickSize, KiteSymbol: in.Symbol, UpstoxKey: r.ups[k], FyersSymbol: r.fys[k]}, in, true
+}
+
+// macdITM is the in-the-money strike for right, macdITMSteps from the ATM.
+func macdITM(atm float64, right market.Right) float64 {
+	if right == "CE" {
+		return atm - macdITMSteps*macdStrikeStep
+	}
+	return atm + macdITMSteps*macdStrikeStep
 }
 
 func macdKey(e market.Date, k float64, right market.Right) string {
@@ -618,20 +635,23 @@ func (r *macdRun) subscribe() error {
 // elsewhere, the square-off sweep, then the end of day.
 func (r *macdRun) minute(now time.Time) error {
 	m := minuteOfDay(now)
-	for i := range r.st.Legs {
-		l := &r.st.Legs[i]
-		switch {
-		case l.Phase == mlWatch && m <= macdLiveLastEntry:
-			if err := r.watch(l, now); err != nil {
-				return err
-			}
-		case l.Phase == mlWatch:
-			l.Phase, l.Note = mlNone, "no MACD buy cross by 15:15"
-			r.post(fmt.Sprintf(":zzz: %s %s: no MACD buy cross from 10:00 to 15:15, no trade.", macdName, l.Symbol))
-			if err := r.save(); err != nil {
-				return err
+	if m <= macdLiveLastEntry {
+		if err := r.watch(now); err != nil {
+			return err
+		}
+	} else {
+		for i := range r.st.Legs {
+			if l := &r.st.Legs[i]; l.Phase == mlWatch {
+				l.Phase, l.Note = mlNone, "no MACD buy cross by 15:15"
+				r.post(fmt.Sprintf(":zzz: %s %s: no MACD buy cross from 10:00 to 15:15, no trade.", macdName, l.Symbol))
+				if err := r.save(); err != nil {
+					return err
+				}
 			}
 		}
+	}
+	for i := range r.st.Legs {
+		l := &r.st.Legs[i]
 		for j := range l.Trades {
 			t := &l.Trades[j]
 			if t.Phase != mtOpen {
@@ -715,24 +735,73 @@ func macdFirstCross(cs []kite.Candle, d market.Date) (int, []float64, []float64)
 	return -1, line, sig
 }
 
-// watch checks l's chart for its first cross and buys on a fresh one.
-func (r *macdRun) watch(l *macdLiveLeg, now time.Time) error {
-	cs, err := macdCandles(r.ctx, r.kc, l.Token, r.day, now)
-	if err != nil {
-		return fmt.Errorf("%s candles: %w", l.Symbol, err)
+// watch checks the watched legs' charts for a first cross. The earliest
+// (on a tie, the larger MACD−signal gap) is the day's one trade: it buys on
+// a fresh cross, and every other leg stops watching.
+func (r *macdRun) watch(now time.Time) error {
+	var watching []*macdLiveLeg
+	for i := range r.st.Legs {
+		l := &r.st.Legs[i]
+		switch l.Phase {
+		case mlWatch:
+			watching = append(watching, l)
+		case mlSignal, mlMissed: // the day's signal is taken (a state from before one-a-day)
+			return r.dropOthers(l)
+		}
 	}
-	i, line, sig := macdFirstCross(cs, r.day)
-	if i < 0 {
+	type cross struct {
+		l               *macdLiveLeg
+		at              time.Time
+		close, line, sg float64
+	}
+	var best *cross
+	for _, l := range watching {
+		cs, err := macdCandles(r.ctx, r.kc, l.Token, r.day, now)
+		if err != nil {
+			return fmt.Errorf("%s candles: %w", l.Symbol, err)
+		}
+		i, line, sig := macdFirstCross(cs, r.day)
+		if i < 0 {
+			continue
+		}
+		c := &cross{l, cs[i].Time, cs[i].Close, line[i], sig[i]}
+		if best == nil || c.at.Before(best.at) || (c.at.Equal(best.at) && c.line-c.sg > best.line-best.sg) {
+			best = c
+		}
+	}
+	if best == nil {
 		return nil
 	}
-	l.Cross, l.CrossClose, l.MACD, l.Signal = cs[i].Time, cs[i].Close, line[i], sig[i]
-	if age := now.Sub(cs[i].Time.Add(time.Minute)); age > macdLiveStale {
-		l.Phase, l.Note = mlMissed, fmt.Sprintf("first cross %s bar seen %s late", hhmm(cs[i].Time), age.Round(time.Second))
-		r.post(fmt.Sprintf(":hourglass: %s %s: the first MACD buy cross was the %s bar, seen only now (%s after it closed). Not chased; no trade on this contract today.",
-			macdName, l.Symbol, hhmm(cs[i].Time), age.Round(time.Second)))
-		return r.save()
+	l := best.l
+	l.Cross, l.CrossClose, l.MACD, l.Signal = best.at, best.close, best.line, best.sg
+	if age := now.Sub(l.Cross.Add(time.Minute)); age > macdLiveStale {
+		l.Phase, l.Note = mlMissed, fmt.Sprintf("first cross %s bar seen %s late", hhmm(l.Cross), age.Round(time.Second))
+		r.post(fmt.Sprintf(":hourglass: %s %s: the day's first MACD buy cross was the %s bar, seen only now (%s after it closed). Not chased; no trade today.",
+			macdName, l.Symbol, hhmm(l.Cross), age.Round(time.Second)))
+		return r.dropOthers(l)
+	}
+	if err := r.dropOthers(l); err != nil { // l still watching: a crash here re-finds its cross
+		return err
 	}
 	return r.buy(l)
+}
+
+// dropOthers stops every leg but the day's signal from watching.
+func (r *macdRun) dropOthers(took *macdLiveLeg) error {
+	changed := false
+	for i := range r.st.Legs {
+		l := &r.st.Legs[i]
+		if l == took || l.Phase != mlWatch {
+			continue
+		}
+		l.Phase, l.Note = mlNone, fmt.Sprintf("one trade a day: %s crossed first (%s bar)", took.Symbol, hhmm(took.Cross))
+		r.post(fmt.Sprintf(":no_entry_sign: %s %s: stopped watching, one trade a day and %s crossed first (%s bar).", macdName, l.Symbol, took.Symbol, hhmm(took.Cross)))
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return r.save()
 }
 
 func hhmm(t time.Time) string { return t.In(market.IST).Format("15:04") }
@@ -754,13 +823,25 @@ func macdHeld(ctx context.Context, b manual.Broker) (map[string]int64, map[strin
 	return all, intra, nil
 }
 
-// macdLots is how many lots ₹capital buys at price, or, when the account has
-// less, its whole margin with room for the market order to fill a little
-// above price.
-func macdLots(capital, funds, price float64, lot int64) int64 {
-	budget, p := capital, price
-	if funds < capital {
-		budget, p = funds, price*macdMarginPad
+// macdBudgets is the ₹ for each contract a broker with funds buys: ₹capital
+// on the ATM, or the whole margin when it has less; above macdSplitAbove the
+// whole margin, half on the ATM and half on the ITM. pad: the budget is
+// margin, so the market order needs room to fill a little above the LTP.
+func macdBudgets(capital, funds float64) (atm, itm float64, pad bool) {
+	switch {
+	case funds > macdSplitAbove:
+		return funds / 2, funds / 2, true
+	case funds < capital:
+		return funds, 0, true
+	}
+	return capital, 0, false
+}
+
+// macdLots is how many lots budget buys at price.
+func macdLots(budget, price float64, lot int64, pad bool) int64 {
+	p := price
+	if pad {
+		p *= macdMarginPad
 	}
 	if p <= 0 || lot <= 0 || budget <= 0 {
 		return 0
@@ -781,20 +862,12 @@ func macdSlices(qty, lot int64) []int64 {
 	return out
 }
 
-// buy places l's buy on every broker, then reads the fills.
+// buy places the signal's buys on every broker, then reads the fills.
 func (r *macdRun) buy(l *macdLiveLeg) error {
 	l.Phase = mlSignal
 	ltps := map[string]float64{}
 	for _, name := range r.brokers {
-		t := macdTrade{Broker: name, Phase: mtSkipped}
-		l.Trades = append(l.Trades, t)
-		tp := &l.Trades[len(l.Trades)-1]
-		if why := r.placeBuy(l, tp, ltps); why != "" {
-			tp.Phase, tp.Note = mtSkipped, why
-			r.post(fmt.Sprintf(":double_vertical_bar: %s %s %s: MACD buy cross on the %s bar (close ₹%.2f) but no buy: %s.",
-				macdName, brokerTitle(name), l.Symbol, hhmm(l.Cross), l.CrossClose, why))
-		}
-		if err := r.save(); err != nil {
+		if err := r.placeBroker(l, name, ltps); err != nil {
 			return err
 		}
 	}
@@ -808,20 +881,77 @@ func (r *macdRun) buy(l *macdLiveLeg) error {
 	return nil
 }
 
-// placeBuy sizes and places one broker's buy, leaving t buying; or it
-// returns why there is none.
-func (r *macdRun) placeBuy(l *macdLiveLeg, t *macdTrade, ltps map[string]float64) string {
-	b, err := r.broker(t.Broker)
+// placeBroker sizes one broker's ATM (and, on a big margin, ITM) buys, then
+// places them; each is a trade on l, buying or skipped.
+func (r *macdRun) placeBroker(l *macdLiveLeg, name string, ltps map[string]float64) error {
+	skip := func(kind, why string) error {
+		l.Trades = append(l.Trades, macdTrade{Broker: name, Kind: kind, Phase: mtSkipped, Note: why})
+		r.post(fmt.Sprintf(":double_vertical_bar: %s %s %s %s: MACD buy cross on the %s bar (close ₹%.2f) but no buy: %s.",
+			macdName, brokerTitle(name), kind, l.Symbol, hhmm(l.Cross), l.CrossClose, why))
+		return r.save()
+	}
+	b, err := r.broker(name)
 	if err != nil {
-		return err.Error()
+		return skip("", err.Error())
 	}
 	held, _, err := macdHeld(r.ctx, b)
 	if err != nil {
-		return err.Error()
+		return skip("", err.Error())
 	}
-	c, in, ok := r.contract(r.st.Expiry, l.Right)
+	funds, err := b.Funds(r.ctx)
+	if err != nil {
+		return skip("", fmt.Sprintf("%s funds: %v", name, err))
+	}
+	atmB, itmB, pad := macdBudgets(r.capital, funds)
+	type plan struct {
+		kind   string
+		strike float64
+		budget float64
+	}
+	plans := []plan{{"ATM", r.st.Strike, atmB}}
+	if itmB > 0 {
+		plans = append(plans, plan{"ITM", macdITM(r.st.Strike, l.Right), itmB})
+	}
+	first := len(l.Trades)
+	for _, p := range plans {
+		t := macdTrade{Broker: name, Kind: p.kind, Strike: p.strike}
+		if why := r.sizeBuy(l, b, &t, held, p.budget, pad, ltps); why != "" {
+			if err := skip(p.kind, why); err != nil {
+				return err
+			}
+			continue
+		}
+		switch {
+		case itmB > 0:
+			t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" half of the whole margin ₹%.0f", funds))
+		case pad:
+			t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" sized on the whole margin ₹%.0f", funds))
+		}
+		l.Trades = append(l.Trades, t)
+	}
+	if err := r.save(); err != nil { // before the orders: a crash after them is read back by tag
+		return err
+	}
+	for j := first; j < len(l.Trades); j++ {
+		if t := &l.Trades[j]; t.Phase == mtBuying {
+			for _, q := range macdSlices(t.Qty, t.Lot) {
+				if _, err := b.Place(r.ctx, manual.OrderReq{Symbol: t.Symbol, Exchange: macdExchange, Product: b.Product(), Side: "BUY",
+					Type: "MARKET", Qty: q, Tag: t.BuyTag}); err != nil {
+					r.post(fmt.Sprintf(":x: %s %s %s %s: buy order failed: %v", macdName, brokerTitle(name), t.Kind, t.Name, err))
+					break // what filled is read after
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// sizeBuy picks t's contract (the next expiry if the broker holds this one)
+// and quantity on budget, leaving t buying; or it returns why there is none.
+func (r *macdRun) sizeBuy(l *macdLiveLeg, b manual.Broker, t *macdTrade, held map[string]int64, budget float64, pad bool, ltps map[string]float64) string {
+	c, in, ok := r.contract(r.st.Expiry, t.Strike, l.Right)
 	if !ok {
-		return "no " + l.Symbol + " in Kite's chain"
+		return fmt.Sprintf("Kite lists no NIFTY %.0f %s for %s", t.Strike, l.Right, r.st.Expiry)
 	}
 	sym, err := b.Symbol(c)
 	if err != nil {
@@ -830,9 +960,9 @@ func (r *macdRun) placeBuy(l *macdLiveLeg, t *macdTrade, ltps map[string]float64
 	why := ""
 	if held[sym] != 0 {
 		why = fmt.Sprintf("already holds %d of %s", held[sym], in.Symbol)
-		nc, nin, ok := r.contract(r.st.Next, l.Right)
+		nc, nin, ok := r.contract(r.st.Next, t.Strike, l.Right)
 		if !ok {
-			return why + fmt.Sprintf("; Kite lists no %.0f %s for the next expiry %s", r.st.Strike, l.Right, r.st.Next)
+			return why + fmt.Sprintf("; Kite lists no %.0f %s for the next expiry %s", t.Strike, l.Right, r.st.Next)
 		}
 		nsym, err := b.Symbol(nc)
 		if err != nil {
@@ -853,31 +983,14 @@ func (r *macdRun) placeBuy(l *macdLiveLeg, t *macdTrade, ltps map[string]float64
 		ltp = qs[key].Last
 		ltps[key] = ltp
 	}
-	funds, err := b.Funds(r.ctx)
-	if err != nil {
-		return fmt.Sprintf("%s funds: %v", t.Broker, err)
-	}
-	lots := macdLots(r.capital, funds, ltp, in.LotSize)
+	lots := macdLots(budget, ltp, in.LotSize, pad)
 	if lots < 1 {
-		return fmt.Sprintf("₹%.0f available buys no lot of %s at ₹%.2f (lot %d)", funds, in.Symbol, ltp, in.LotSize)
+		return fmt.Sprintf("₹%.0f buys no lot of %s at ₹%.2f (lot %d)", budget, in.Symbol, ltp, in.LotSize)
 	}
 	t.Name, t.Symbol, t.Token, t.Expiry, t.Lot = in.Symbol, sym, in.Token, c.Expiry, in.LotSize
 	t.Qty = lots * in.LotSize
 	t.BuyTag = fmt.Sprintf("macd%s%s", l.Right, strings.ReplaceAll(r.day.String(), "-", ""))
 	t.Phase, t.Note = mtBuying, why
-	if funds < r.capital {
-		t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" sized on the whole margin ₹%.0f", funds))
-	}
-	if err := r.save(); err != nil { // before the order: a crash after it is read back by tag
-		return err.Error()
-	}
-	for _, q := range macdSlices(t.Qty, in.LotSize) {
-		if _, err := b.Place(r.ctx, manual.OrderReq{Symbol: sym, Exchange: macdExchange, Product: b.Product(), Side: "BUY",
-			Type: "MARKET", Qty: q, Tag: t.BuyTag}); err != nil {
-			r.post(fmt.Sprintf(":x: %s %s %s: buy order failed: %v", macdName, brokerTitle(t.Broker), in.Symbol, err))
-			break // what filled is read after
-		}
-	}
 	return ""
 }
 
@@ -946,7 +1059,7 @@ func (r *macdRun) readBuy(l *macdLiveLeg, t *macdTrade) error {
 	if qty == 0 {
 		t.Phase = mtFailed
 		t.Note = strings.TrimSpace(t.Note + "; buy: " + msg)
-		r.post(fmt.Sprintf(":x: %s %s %s: MACD cross on the %s bar but nothing bought: %s", macdName, brokerTitle(t.Broker), t.Name, hhmm(l.Cross), msg))
+		r.post(fmt.Sprintf(":x: %s %s %s %s: MACD cross on the %s bar but nothing bought: %s", macdName, brokerTitle(t.Broker), t.Kind, t.Name, hhmm(l.Cross), msg))
 		return r.save()
 	}
 	t.Qty, t.Buy, t.BuyAt = qty, avg, time.Now()
@@ -963,8 +1076,8 @@ func (r *macdRun) readBuy(l *macdLiveLeg, t *macdTrade) error {
 	if msg != "" {
 		part = " · " + msg
 	}
-	r.post(fmt.Sprintf(":large_green_circle: *%s %s BUY %s* %d qty (%d lots) @ ₹%.2f = ₹%.0f · signal: MACD %.2f crossed above signal %.2f on the %s bar (close ₹%.2f) · target ₹%.2f (+2%%), watched live, sold at market%s%s",
-		macdName, brokerTitle(t.Broker), t.Name, t.Qty, t.Qty/max(t.Lot, 1), t.Buy, t.Buy*float64(t.Qty), l.MACD, l.Signal, hhmm(l.Cross), l.CrossClose, t.Target, part, roll))
+	r.post(fmt.Sprintf(":large_green_circle: *%s %s BUY %s %s* %d qty (%d lots) @ ₹%.2f = ₹%.0f · signal: MACD %.2f crossed above signal %.2f on the %s bar (close ₹%.2f) · target ₹%.2f (+2%%), watched live, sold at market%s%s",
+		macdName, brokerTitle(t.Broker), t.Kind, t.Name, t.Qty, t.Qty/max(t.Lot, 1), t.Buy, t.Buy*float64(t.Qty), l.MACD, l.Signal, hhmm(l.Cross), l.CrossClose, t.Target, part, roll))
 	if r.ticker != nil {
 		return r.subscribe()
 	}
@@ -1192,7 +1305,7 @@ func (r *macdRun) summary() {
 				net += n
 				parts = append(parts, fmt.Sprintf("%s %s ₹%.2f→₹%.2f (%s) net ₹%.0f", brokerTitle(t.Broker), t.Name, t.Buy, t.Sell, t.Exit, n))
 			default:
-				parts = append(parts, fmt.Sprintf("%s %s %s %s", brokerTitle(t.Broker), l.Symbol, t.Phase, t.Note))
+				parts = append(parts, fmt.Sprintf("%s %s %s %s %s", brokerTitle(t.Broker), t.Kind, l.Symbol, t.Phase, t.Note))
 			}
 		}
 	}
@@ -1217,6 +1330,7 @@ func macdLiveCheck(ctx context.Context, kc *kite.Client, cl *clients, brokers []
 	if err != nil {
 		return err
 	}
+	day, dayAt, dayGap := "", time.Time{}, 0.0
 	if st == nil {
 		fmt.Println("no NIFTY 10:00 bar yet for", d)
 	} else {
@@ -1237,6 +1351,9 @@ func macdLiveCheck(ctx context.Context, kc *kite.Client, cl *clients, brokers []
 				fmt.Printf("  %s: no MACD buy cross from 10:00 (%d bars)\n", l.Symbol, len(cs))
 				continue
 			}
+			if g := line[i] - sig[i]; day == "" || cs[i].Time.Before(dayAt) || (cs[i].Time.Equal(dayAt) && g > dayGap) {
+				day, dayAt, dayGap = l.Symbol, cs[i].Time, g
+			}
 			fmt.Printf("  %s: first cross %s bar, close %.2f (MACD %.2f > signal %.2f) → buy ~%s, target %.2f\n",
 				l.Symbol, hhmm(cs[i].Time), cs[i].Close, line[i], sig[i], cs[i].Time.Add(time.Minute+macdMinuteSettled).In(market.IST).Format("15:04:05"),
 				cs[i].Close*(1+macdTargetPct))
@@ -1247,6 +1364,9 @@ func macdLiveCheck(ctx context.Context, kc *kite.Client, cl *clients, brokers []
 				}
 			}
 		}
+	}
+	if day != "" {
+		fmt.Printf("  the day's one trade: %s (%s bar)\n", day, hhmm(dayAt))
 	}
 	if !today {
 		return nil
@@ -1286,18 +1406,26 @@ func macdLiveCheck(ctx context.Context, kc *kite.Client, cl *clients, brokers []
 		if st == nil {
 			continue
 		}
+		atmB, itmB, _ := macdBudgets(macdCapital, funds)
+		fmt.Printf("  a signal now buys ₹%.0f ATM", atmB)
+		if itmB > 0 {
+			fmt.Printf(" + ₹%.0f ITM", itmB)
+		}
+		fmt.Println()
 		for _, l := range st.Legs {
 			for _, e := range []market.Date{st.Expiry, st.Next} {
-				c, in, ok := r.contract(e, l.Right)
-				if !ok {
-					continue
+				for _, k := range []float64{st.Strike, macdITM(st.Strike, l.Right)} {
+					c, in, ok := r.contract(e, k, l.Right)
+					if !ok {
+						continue
+					}
+					sym, err := b.Symbol(c)
+					if err != nil {
+						fmt.Printf("  %s: %v\n", in.Symbol, err)
+						continue
+					}
+					fmt.Printf("  holds %s (%s): %d (intraday %d)\n", in.Symbol, sym, held[sym], intra[sym])
 				}
-				sym, err := b.Symbol(c)
-				if err != nil {
-					fmt.Printf("  %s: %v\n", in.Symbol, err)
-					continue
-				}
-				fmt.Printf("  holds %s (%s): %d (intraday %d)\n", in.Symbol, sym, held[sym], intra[sym])
 			}
 		}
 	}
