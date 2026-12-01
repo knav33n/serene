@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"serene/internal/auth"
+	"serene/internal/cost"
 	"serene/internal/fyers"
 	"serene/internal/ingest"
 	"serene/internal/kite"
@@ -182,6 +183,7 @@ func runLiveMACD(ctx context.Context, args []string) error {
 	report := fs.String("report", "reports/live_macd.csv", "closed trades")
 	capital := fs.Float64("capital", macdCapital, "₹ per trade per broker (less when the broker has less margin)")
 	brokersS := fs.String("brokers", macdBrokers, "brokers to trade on, comma-separated: zerodha, upstox, fyers")
+	costsFile := fs.String("costs", "configs/costs.yaml", "charges schedule: the target is +2% net of the buy's and the sell's charges")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -198,6 +200,10 @@ func runLiveMACD(ctx context.Context, args []string) error {
 	}
 	if len(brokers) == 0 {
 		return errors.New("no --brokers")
+	}
+	costs, err := cost.Load(*costsFile)
+	if err != nil {
+		return err
 	}
 	cl := &clients{at: map[string]time.Time{}}
 	if *replay != "" || *check {
@@ -224,7 +230,6 @@ func runLiveMACD(ctx context.Context, args []string) error {
 			return errors.New("--slack needs SLACK_TOKEN in .env")
 		}
 		client = slack.New(token)
-		var err error
 		if channel, err = client.Resolve(ctx, *channelS); err != nil {
 			return err
 		}
@@ -239,7 +244,7 @@ func runLiveMACD(ctx context.Context, args []string) error {
 			}
 			continue
 		}
-		r := &macdRun{ctx: ctx, client: client, channel: channel, day: d, capital: *capital, brokers: brokers, cl: cl,
+		r := &macdRun{ctx: ctx, client: client, channel: channel, day: d, capital: *capital, costs: costs, brokers: brokers, cl: cl,
 			path: filepath.Join(*liveDir, "macd-"+d.String()+".json"), report: *report}
 		err := r.run()
 		if ctx.Err() != nil {
@@ -265,6 +270,7 @@ type macdRun struct {
 	channel string
 	day     market.Date
 	capital float64
+	costs   *cost.Schedule
 	brokers []string
 	cl      *clients
 	path    string
@@ -578,7 +584,7 @@ func (r *macdRun) pickATM() (bool, error) {
 	for _, b := range r.brokers {
 		names = append(names, brokerTitle(b))
 	}
-	r.post(fmt.Sprintf(":compass: *%s* %s: NIFTY 10:00 open %.2f → ATM *%.0f*, expiry %s (next %s), lot %d. Watching %s and %s for the first 1m MACD(12,26,9) buy cross; ₹%.0f per trade on each of %s (or its whole margin if less), target +2%%, intraday.",
+	r.post(fmt.Sprintf(":compass: *%s* %s: NIFTY 10:00 open %.2f → ATM *%.0f*, expiry %s (next %s), lot %d. Watching %s and %s for the first 1m MACD(12,26,9) buy cross; ₹%.0f per trade on each of %s (or its whole margin if less), target +2%% net of charges, intraday.",
 		macdName, r.day, st.Open, st.Strike, st.Expiry, st.Next, st.Lot, st.Legs[0].Symbol, st.Legs[1].Symbol, r.capital, strings.Join(names, ", ")))
 	return true, nil
 }
@@ -849,6 +855,48 @@ func macdLots(budget, price float64, lot int64, pad bool) int64 {
 	return int64(budget / (p * float64(lot)))
 }
 
+// macdNetTarget is the lowest tick at which selling qty bought at avg nets
+// +2% of the buy's value after charges: the buy's and the sell's at that
+// price, each order (freeze slice) paying its own brokerage, from the costs
+// schedule (Zerodha's rates; Upstox and Fyers charge about the same). With
+// no rates for the day it falls back to the gross +2%.
+func macdNetTarget(costs *cost.Schedule, t *macdTrade, right market.Right, avg float64, qty int64, at time.Time) float64 {
+	gross := math.Ceil(avg*(1+macdTargetPct)/macdTickSize-1e-6) * macdTickSize
+	if costs == nil {
+		return gross
+	}
+	inst := market.Option(market.NFO, "NIFTY", t.Expiry, market.Rupees(t.Strike), right, t.Lot)
+	charges := func(side market.Side, price float64) (float64, error) {
+		var sum market.Paise
+		for _, q := range macdSlices(qty, max(t.Lot, 1)) {
+			c, err := costs.Charges(market.Fill{Instrument: inst, Side: side, Qty: q, Price: market.Rupees(price), Time: at, Kind: market.Traded})
+			if err != nil {
+				return 0, err
+			}
+			sum += c
+		}
+		return sum.Rupees(), nil
+	}
+	buyC, err := charges(market.Buy, avg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "macd target charges:", err)
+		return gross
+	}
+	want := avg * float64(qty) * macdTargetPct
+	for p := gross; p < avg*2; p += macdTickSize {
+		p = math.Round(p/macdTickSize) * macdTickSize
+		sellC, err := charges(market.Sell, p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "macd target charges:", err)
+			return gross
+		}
+		if (p-avg)*float64(qty)-buyC-sellC >= want-1e-6 {
+			return p
+		}
+	}
+	return gross
+}
+
 // macdSlices splits qty into orders no larger than the freeze quantity, in
 // whole lots.
 func macdSlices(qty, lot int64) []int64 {
@@ -1063,7 +1111,7 @@ func (r *macdRun) readBuy(l *macdLiveLeg, t *macdTrade) error {
 		return r.save()
 	}
 	t.Qty, t.Buy, t.BuyAt = qty, avg, time.Now()
-	t.Target = math.Ceil(avg*(1+macdTargetPct)/macdTickSize-1e-6) * macdTickSize
+	t.Target = macdNetTarget(r.costs, t, l.Right, avg, qty, time.Now())
 	t.Phase = mtOpen
 	if err := r.save(); err != nil {
 		return err
@@ -1076,7 +1124,7 @@ func (r *macdRun) readBuy(l *macdLiveLeg, t *macdTrade) error {
 	if msg != "" {
 		part = " · " + msg
 	}
-	r.post(fmt.Sprintf(":large_green_circle: *%s %s BUY %s %s* %d qty (%d lots) @ ₹%.2f = ₹%.0f · signal: MACD %.2f crossed above signal %.2f on the %s bar (close ₹%.2f) · target ₹%.2f (+2%%), watched live, sold at market%s%s",
+	r.post(fmt.Sprintf(":large_green_circle: *%s %s BUY %s %s* %d qty (%d lots) @ ₹%.2f = ₹%.0f · signal: MACD %.2f crossed above signal %.2f on the %s bar (close ₹%.2f) · target ₹%.2f (+2%% net of charges), watched live, sold at market%s%s",
 		macdName, brokerTitle(t.Broker), t.Kind, t.Name, t.Qty, t.Qty/max(t.Lot, 1), t.Buy, t.Buy*float64(t.Qty), l.MACD, l.Signal, hhmm(l.Cross), l.CrossClose, t.Target, part, roll))
 	if r.ticker != nil {
 		return r.subscribe()
