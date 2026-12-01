@@ -36,8 +36,10 @@ import (
 // (user); when the margin is above ₹5L, the whole margin goes in, half on the
 // ATM and half on the contract one strike (100) in the money (user,
 // 2026-12-01; the signal is still the ATM chart's). Target +2% on
-// each broker's average fill, watched on Kite's websocket and sold at MARKET
-// when the LTP reaches it; no target order rests at the exchange. Intraday
+// each broker's average fill net of charges (user, 2026-12-01), watched on
+// Kite's websocket; only once the LTP reaches it does a LIMIT sell at the
+// target price go in (user, 2026-12-01: a market sell filled 1.2 under the
+// target), and it rests until filled or the square-off. Intraday
 // product on each (Zerodha MIS, Upstox I, Fyers INTRADAY): with no stop and
 // no time exit, the broker's square-off ends the trade. Everything goes to
 // C0CMXPP7EKG.
@@ -68,9 +70,10 @@ const (
 	macdFillWait      = 20 * time.Second
 	macdMinuteSettled = 3 * time.Second
 	macdSellRetry     = 15 * time.Second
-	macdMarginPad     = 1.01     // sizing on the whole margin allows this much slippage
-	macdSplitAbove    = 500000.0 // ₹ margin above which it's split ATM + ITM
-	macdITMSteps      = 1        // ITM strike: this many strike steps in the money
+	macdSellPoll      = 2 * time.Second // how often a resting target sell is read
+	macdMarginPad     = 1.03            // sizing on the whole margin leaves this much room: a market buy blocks above the LTP (2026-12-01: Fyers ₹168 and Zerodha ₹1,087 short at 1.01)
+	macdSplitAbove    = 500000.0        // ₹ margin above which it's split ATM + ITM
+	macdITMSteps      = 1               // ITM strike: this many strike steps in the money
 )
 
 // Leg phases (the signal on one contract).
@@ -85,7 +88,7 @@ const (
 const (
 	mtBuying  = "buying"  // buy orders placed, fills not yet read
 	mtOpen    = "open"    // bought, watching for the target
-	mtSelling = "selling" // target sell placed
+	mtSelling = "selling" // target limit sell resting
 	mtDone    = "done"    // sold (target, square-off, or by hand)
 	mtSkipped = "skipped" // nothing bought (held both expiries, no funds, no login)
 	mtFailed  = "failed"  // order trouble; see Note
@@ -283,6 +286,7 @@ type macdRun struct {
 	fys    map[string]string          // expiry|strike|right → Fyers ticker
 	ticker *kite.Ticker
 	subbed map[int64]bool
+	fakes  map[string]manual.Broker // tests only
 }
 
 func (r *macdRun) post(text string) { post(r.ctx, r.client, r.channel, text) }
@@ -290,6 +294,9 @@ func (r *macdRun) save() error      { return writeJSONFile(r.path, r.st) }
 
 // broker is one of the accounts, on its stored login.
 func (r *macdRun) broker(name string) (manual.Broker, error) {
+	if b, ok := r.fakes[name]; ok { // tests
+		return b, nil
+	}
 	switch name {
 	case "zerodha":
 		k, err := r.cl.zerodha(r.ctx)
@@ -358,7 +365,7 @@ func (r *macdRun) run() error {
 					return err
 				}
 			case mtSelling:
-				if err := r.readSell(t); err != nil {
+				if err := r.pollSell(t); err != nil {
 					return err
 				}
 			}
@@ -396,7 +403,7 @@ func (r *macdRun) run() error {
 	}()
 	clock := time.NewTicker(time.Second)
 	defer clock.Stop()
-	var lastMin time.Time
+	var lastMin, lastPoll time.Time
 	for {
 		if r.st.Done {
 			return nil
@@ -417,6 +424,10 @@ func (r *macdRun) run() error {
 			}
 		case <-clock.C:
 			now := time.Now().In(market.IST)
+			if now.Sub(lastPoll) >= macdSellPoll {
+				lastPoll = now
+				r.pollSells()
+			}
 			min := now.Truncate(time.Minute)
 			if min.Equal(lastMin) || now.Sub(min) < macdMinuteSettled {
 				continue
@@ -431,12 +442,6 @@ func (r *macdRun) run() error {
 
 // targets sells every open trade whose contract's LTP reached its target.
 func (r *macdRun) targets(ltp map[int64]float64) error {
-	type hit struct {
-		t   *macdTrade
-		b   manual.Broker
-		ltp float64
-	}
-	var hits []hit
 	now := time.Now()
 	for i := range r.st.Legs {
 		for j := range r.st.Legs[i].Trades {
@@ -450,18 +455,9 @@ func (r *macdRun) targets(ltp map[int64]float64) error {
 				r.sellTrouble(t, fmt.Sprintf("%s: %v", brokerTitle(t.Broker), err))
 				continue
 			}
-			placed, err := r.placeSell(b, t, p)
-			if err != nil {
+			if err := r.placeSell(b, t, p); err != nil {
 				return err
 			}
-			if placed {
-				hits = append(hits, hit{t, b, p})
-			}
-		}
-	}
-	for _, h := range hits { // every broker's sell goes in before any fill is waited on
-		if err := r.readSell(h.t); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -660,6 +656,12 @@ func (r *macdRun) minute(now time.Time) error {
 		l := &r.st.Legs[i]
 		for j := range l.Trades {
 			t := &l.Trades[j]
+			if t.Phase == mtSelling {
+				if err := r.sellHeld(t, m >= macdLiveSweep); err != nil {
+					fmt.Fprintf(os.Stderr, "macd %s %s: %v\n", t.Broker, t.Name, err)
+				}
+				continue
+			}
 			if t.Phase != mtOpen {
 				continue
 			}
@@ -982,6 +984,16 @@ func (r *macdRun) placeBroker(l *macdLiveLeg, name string, ltps map[string]float
 	}
 	for j := first; j < len(l.Trades); j++ {
 		if t := &l.Trades[j]; t.Phase == mtBuying {
+			if j > first && pad { // the ATM's buy has taken its margin: fit the ITM to what is left now
+				if why := r.refit(b, t, ltps); why != "" {
+					t.Phase, t.Note = mtSkipped, strings.TrimSpace(t.Note+" "+why)
+					r.post(fmt.Sprintf(":double_vertical_bar: %s %s %s %s: no buy: %s.", macdName, brokerTitle(name), t.Kind, t.Name, why))
+					if err := r.save(); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			for _, q := range macdSlices(t.Qty, t.Lot) {
 				if _, err := b.Place(r.ctx, manual.OrderReq{Symbol: t.Symbol, Exchange: macdExchange, Product: b.Product(), Side: "BUY",
 					Type: "MARKET", Qty: q, Tag: t.BuyTag}); err != nil {
@@ -996,6 +1008,28 @@ func (r *macdRun) placeBroker(l *macdLiveLeg, name string, ltps map[string]float
 
 // sizeBuy picks t's contract (the next expiry if the broker holds this one)
 // and quantity on budget, leaving t buying; or it returns why there is none.
+// refit shrinks t to the margin the broker has available now, read again
+// after the earlier leg's buy went in; "" when some lots still fit.
+func (r *macdRun) refit(b manual.Broker, t *macdTrade, ltps map[string]float64) string {
+	funds, err := b.Funds(r.ctx)
+	if err != nil {
+		return fmt.Sprintf("%s funds: %v", b.Name(), err)
+	}
+	ltp := ltps[macdExchange+":"+t.Name]
+	lots := min(macdLots(funds, ltp, t.Lot, true), t.Qty/max(t.Lot, 1))
+	if lots < 1 {
+		return fmt.Sprintf("₹%.0f margin left after the ATM buys no lot at ₹%.2f", funds, ltp)
+	}
+	if q := lots * t.Lot; q < t.Qty {
+		t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" cut to %d of %d: ₹%.0f margin left after the ATM", q, t.Qty, funds))
+		t.Qty = q
+		if err := r.save(); err != nil {
+			fmt.Fprintln(os.Stderr, "macd save:", err)
+		}
+	}
+	return ""
+}
+
 func (r *macdRun) sizeBuy(l *macdLiveLeg, b manual.Broker, t *macdTrade, held map[string]int64, budget float64, pad bool, ltps map[string]float64) string {
 	c, in, ok := r.contract(r.st.Expiry, t.Strike, l.Right)
 	if !ok {
@@ -1048,50 +1082,64 @@ func (r *macdRun) sizeBuy(l *macdLiveLeg, b manual.Broker, t *macdTrade, held ma
 func (r *macdRun) tagFills(b manual.Broker, sym, tag string) (int64, float64, []string, string, error) {
 	deadline := time.Now().Add(macdFillWait)
 	for {
-		ords, err := b.Orders(r.ctx)
+		o, err := r.tagOrders(b, sym, tag)
 		if err != nil {
-			return 0, 0, nil, "", fmt.Errorf("%s orders: %w", b.Name(), err)
+			return 0, 0, nil, "", err
 		}
-		var ids []string
-		var qty int64
-		var val float64
-		pending := false
-		msg := ""
-		for _, o := range ords {
-			if o.Tag != tag || o.Symbol != sym {
-				continue
-			}
-			ids = append(ids, o.ID)
-			s, err := b.Order(r.ctx, o.ID)
-			if err != nil {
-				return 0, 0, nil, "", fmt.Errorf("%s order %s: %w", b.Name(), o.ID, err)
-			}
-			if !s.Done {
-				pending = true
-			}
-			qty += s.Filled
-			val += float64(s.Filled) * s.Average
-			if s.Done && s.Filled == 0 && msg == "" {
-				msg = s.Status
-			}
-		}
-		if !pending || time.Now().After(deadline) {
-			avg := 0.0
-			if qty > 0 {
-				avg = val / float64(qty)
-			}
-			if pending {
+		if len(o.open) == 0 || time.Now().After(deadline) {
+			msg := o.msg
+			if len(o.open) > 0 {
 				msg = strings.TrimSpace(msg + " (orders still open after 20s)")
 			}
-			if len(ids) == 0 {
+			if len(o.ids) == 0 {
 				msg = "no order reached " + brokerTitle(b.Name())
 			}
-			return qty, avg, ids, msg, nil
+			return o.qty, o.avg, o.ids, msg, nil
 		}
 		if err := sleepCtx(r.ctx, 500*time.Millisecond); err != nil {
 			return 0, 0, nil, "", err
 		}
 	}
+}
+
+// macdTagged is the broker's orders in one contract under one tag, as now.
+type macdTagged struct {
+	qty  int64   // filled
+	avg  float64 // of the fills
+	ids  []string
+	open []string // not yet complete, rejected or cancelled
+	msg  string   // the status of a finished order that filled nothing
+}
+
+func (r *macdRun) tagOrders(b manual.Broker, sym, tag string) (macdTagged, error) {
+	var out macdTagged
+	ords, err := b.Orders(r.ctx)
+	if err != nil {
+		return out, fmt.Errorf("%s orders: %w", b.Name(), err)
+	}
+	var val float64
+	for _, o := range ords {
+		if o.Tag != tag || o.Symbol != sym {
+			continue
+		}
+		out.ids = append(out.ids, o.ID)
+		s, err := b.Order(r.ctx, o.ID)
+		if err != nil {
+			return out, fmt.Errorf("%s order %s: %w", b.Name(), o.ID, err)
+		}
+		if !s.Done {
+			out.open = append(out.open, o.ID)
+		}
+		out.qty += s.Filled
+		val += float64(s.Filled) * s.Average
+		if s.Done && s.Filled == 0 && out.msg == "" {
+			out.msg = s.Status
+		}
+	}
+	if out.qty > 0 {
+		out.avg = val / float64(out.qty)
+	}
+	return out, nil
 }
 
 func (r *macdRun) readBuy(l *macdLiveLeg, t *macdTrade) error {
@@ -1124,7 +1172,7 @@ func (r *macdRun) readBuy(l *macdLiveLeg, t *macdTrade) error {
 	if msg != "" {
 		part = " · " + msg
 	}
-	r.post(fmt.Sprintf(":large_green_circle: *%s %s BUY %s %s* %d qty (%d lots) @ ₹%.2f = ₹%.0f · signal: MACD %.2f crossed above signal %.2f on the %s bar (close ₹%.2f) · target ₹%.2f (+2%% net of charges), watched live, sold at market%s%s",
+	r.post(fmt.Sprintf(":large_green_circle: *%s %s BUY %s %s* %d qty (%d lots) @ ₹%.2f = ₹%.0f · signal: MACD %.2f crossed above signal %.2f on the %s bar (close ₹%.2f) · target ₹%.2f (+2%% net of charges), watched live, then a limit sell at it%s%s",
 		macdName, brokerTitle(t.Broker), t.Kind, t.Name, t.Qty, t.Qty/max(t.Lot, 1), t.Buy, t.Buy*float64(t.Qty), l.MACD, l.Signal, hhmm(l.Cross), l.CrossClose, t.Target, part, roll))
 	if r.ticker != nil {
 		return r.subscribe()
@@ -1132,53 +1180,134 @@ func (r *macdRun) readBuy(l *macdLiveLeg, t *macdTrade) error {
 	return nil
 }
 
-// placeSell puts in t's target sell at market; false when none went in.
-func (r *macdRun) placeSell(b manual.Broker, t *macdTrade, ltp float64) (bool, error) {
+// placeSell puts in t's target sell, a LIMIT at the target, once the LTP
+// has reached it; it rests until filled (pollSell) or the square-off.
+func (r *macdRun) placeSell(b manual.Broker, t *macdTrade, ltp float64) error {
 	_, intra, err := macdHeld(r.ctx, b)
 	if err != nil {
 		r.sellTrouble(t, err.Error())
-		return false, nil
+		return nil
 	}
 	qty := min(t.Qty, intra[t.Symbol])
 	if qty <= 0 {
-		return false, r.outside(b, t, intra[t.Symbol])
+		return r.outside(b, t, intra[t.Symbol])
 	}
 	t.SellTag = fmt.Sprintf("macdx%s%s", strings.TrimPrefix(t.BuyTag, "macd")[:2], strings.ReplaceAll(r.day.String(), "-", ""))
 	t.Phase, t.SellQty = mtSelling, qty
 	t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" target seen at LTP ₹%.2f", ltp))
 	if err := r.save(); err != nil {
-		return false, err
+		return err
 	}
+	placed := 0
 	for _, q := range macdSlices(qty, max(t.Lot, 1)) {
 		if _, err := b.Place(r.ctx, manual.OrderReq{Symbol: t.Symbol, Exchange: macdExchange, Product: b.Product(), Side: "SELL",
-			Type: "MARKET", Qty: q, Tag: t.SellTag}); err != nil {
-			r.post(fmt.Sprintf(":x: %s %s %s: target sell order failed: %v", macdName, brokerTitle(t.Broker), t.Name, err))
+			Type: "LIMIT", Price: t.Target, Qty: q, Tag: t.SellTag}); err != nil {
+			r.post(fmt.Sprintf(":x: %s %s %s: target limit sell order failed: %v", macdName, brokerTitle(t.Broker), t.Name, err))
 			break
 		}
+		placed++
 	}
-	return true, nil
+	if placed > 0 {
+		r.post(fmt.Sprintf(":dart: %s %s %s: LTP ₹%.2f reached the target; limit sell %d qty @ ₹%.2f placed",
+			macdName, brokerTitle(t.Broker), t.Name, ltp, qty, t.Target))
+	}
+	return nil
 }
 
-func (r *macdRun) readSell(t *macdTrade) error {
+// pollSells reads every resting target sell.
+func (r *macdRun) pollSells() {
+	for i := range r.st.Legs {
+		for j := range r.st.Legs[i].Trades {
+			if t := &r.st.Legs[i].Trades[j]; t.Phase == mtSelling {
+				if err := r.pollSell(t); err != nil {
+					fmt.Fprintf(os.Stderr, "macd %s %s sell: %v\n", t.Broker, t.Name, err)
+				}
+			}
+		}
+	}
+}
+
+// pollSell closes t when its target sell has filled in full. When every
+// order is finished with nothing filled (rejected, cancelled), it goes back
+// to watching and the next tick at the target places it again.
+func (r *macdRun) pollSell(t *macdTrade) error {
 	b, err := r.broker(t.Broker)
 	if err != nil {
 		return err
 	}
-	qty, avg, ids, msg, err := r.tagFills(b, t.Symbol, t.SellTag)
+	o, err := r.tagOrders(b, t.Symbol, t.SellTag)
 	if err != nil {
 		return err
 	}
-	t.SellIDs = ids
-	if qty == 0 {
-		// back to watching: a later tick at the target tries again
+	t.SellIDs = o.ids
+	switch {
+	case o.qty >= t.SellQty:
+		return r.closed(b, t, o.avg, o.qty, "target", o.ids)
+	case len(o.open) == 0 && o.qty == 0:
+		msg := o.msg
+		if len(o.ids) == 0 {
+			msg = "no order reached " + brokerTitle(b.Name())
+		}
 		t.Phase = mtOpen
-		r.sellTrouble(t, "not filled ("+msg+")")
+		r.sellTrouble(t, "limit sell not filled ("+msg+")")
+	}
+	return nil
+}
+
+// sellHeld settles a resting target sell when the position is gone (sold by
+// hand) or at the sweep after the square-off: what the limit filled plus the
+// other sells, any limit order still open cancelled.
+func (r *macdRun) sellHeld(t *macdTrade, sweep bool) error {
+	b, err := r.broker(t.Broker)
+	if err != nil {
+		return err
+	}
+	_, intra, err := macdHeld(r.ctx, b)
+	if err != nil {
+		return err
+	}
+	held := intra[t.Symbol]
+	if held > 0 && !sweep {
 		return nil
 	}
-	if qty < t.Qty {
-		r.post(fmt.Sprintf(":warning: %s %s %s: sold %d of %d; the rest is left to the intraday square-off (%s)", macdName, brokerTitle(t.Broker), t.Name, qty, t.Qty, msg))
+	if held > 0 {
+		t.Phase, t.Note = mtFailed, strings.TrimSpace(t.Note+fmt.Sprintf(" still %d intraday at 15:29", held))
+		r.post(fmt.Sprintf(":rotating_light: %s %s %s: still holds %d intraday at 15:29 with the target limit sell unfilled. Check %s now.",
+			macdName, brokerTitle(t.Broker), t.Name, held, brokerTitle(t.Broker)))
+		return r.save()
 	}
-	return r.closed(b, t, avg, qty, "target", ids)
+	o, err := r.tagOrders(b, t.Symbol, t.SellTag)
+	if err != nil {
+		return err
+	}
+	for _, id := range o.open {
+		if err := b.Cancel(r.ctx, id); err != nil {
+			fmt.Fprintf(os.Stderr, "macd cancel %s: %v\n", id, err)
+		}
+	}
+	t.SellIDs = o.ids
+	oAvg, oQty, oIDs, err := r.otherSells(b, t)
+	if err != nil {
+		return err
+	}
+	oQty = min(oQty, max(t.Qty-o.qty, 0))
+	qty := o.qty + oQty
+	if qty == 0 {
+		return r.outside(b, t, held)
+	}
+	avg := (o.avg*float64(o.qty) + oAvg*float64(oQty)) / float64(qty)
+	how := "squareoff"
+	if !sweep {
+		how = "outside"
+	}
+	switch {
+	case oQty == 0:
+		how = "target"
+	case o.qty > 0:
+		t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" limit filled %d @ ₹%.2f, %d %s @ ₹%.2f", o.qty, o.avg, oQty, how, oAvg))
+		how = "partial"
+	}
+	return r.closed(b, t, avg, qty, how, append(o.ids, oIDs...))
 }
 
 // stillHeld notices a position closed outside serene (by hand, or the
@@ -1299,7 +1428,7 @@ func (r *macdRun) closed(b manual.Broker, t *macdTrade, avg float64, qty int64, 
 	}
 	gross := (t.Sell - t.Buy) * float64(qty)
 	net := gross - t.Charges
-	what := map[string]string{"target": "target hit, sold at market", "squareoff": "target not hit; intraday square-off",
+	what := map[string]string{"target": "target hit, limit sell filled", "partial": "limit sell part-filled, the rest closed by the square-off or by hand", "squareoff": "target not hit; intraday square-off",
 		"outside": "closed outside serene"}[how]
 	icon := ":dart:"
 	if how != "target" {
