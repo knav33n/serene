@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"serene/internal/cost"
 	"serene/internal/kite"
 	"serene/internal/live"
 	"serene/internal/market"
@@ -93,15 +95,15 @@ func stratPageData(ctx context.Context, kc func(context.Context) (*kite.Client, 
 	var err error
 	switch name {
 	case "macd":
-		p.Title = "macd_cross"
+		p.Title = "MACD Cross"
 		p.About = "NIFTY ATM CE/PE (" + macdStartLabel + " open, round 100): buy the first 1m MACD(12,26,9) cross from " + macdStartLabel + ", one trade a day, with ₹3L (or the whole margin if less) on Zerodha, Upstox and Fyers; LIMIT sell at +2% net of charges once the LTP reaches it, else the intraday square-off."
 		want, err = stratMACD(p, liveDir, filepath.Join(reportsDir, "live_macd.csv"), now)
 	case "stbt":
-		p.Title = "STBT straddles"
+		p.Title = "STBT"
 		p.About = "NIFTY and SENSEX 1DTE ATM straddles sold the day before expiry, 1 lot NRML on Zerodha, with per-leg stops; held to the expiry-day exit."
 		want, err = stratSTBT(p, liveDir, filepath.Join(reportsDir, "live_stbt.csv"), now)
 	case "cloudmom":
-		p.Title = "CloudMomentum"
+		p.Title = "Cloud Momentum"
 		p.About = "CloudMomentum (aggressive) on GOLDM and SILVERM futures, 1 lot each NRML on Zerodha, long and short with the chart's trailing stop."
 		want, err = stratCloudMom(p, liveDir, filepath.Join(reportsDir, "live_cloudmom.csv"))
 	default:
@@ -263,7 +265,11 @@ func stratMACD(p *stratPage, liveDir, report string, now time.Time) ([]string, e
 	return want, err
 }
 
+// stratCostsFile is the charges schedule, relative to the app directory.
+var stratCostsFile = "configs/costs.yaml"
+
 func stratSTBT(p *stratPage, liveDir, report string, now time.Time) ([]string, error) {
+	costs, cerr := cost.Load(stratCostsFile)
 	rows, err := readCSVMaps(report)
 	for _, r := range rows {
 		p.Trades = append(p.Trades, stratPageTrade{Day: r["expiry"], By: r["strategy"], Contract: "straddle sold " + r["entry_day"],
@@ -285,6 +291,28 @@ func stratSTBT(p *stratPage, liveDir, report string, now time.Time) ([]string, e
 		case st.Active:
 			var parts []string
 			for _, l := range st.Legs {
+				// the straddle's report row is written when it closes; until
+				// then each finished sale and buy-back is a row of its own
+				for i, t := range l.Trades {
+					why := map[string]string{"sl": "stop", "exit": "exit"}[t.Reason]
+					if why == "" {
+						why = t.Reason
+					}
+					if i > 0 {
+						why = fmt.Sprintf("re-entry %d · %s", i, why)
+					}
+					row := stratPageTrade{Day: t.ExitTime.In(market.IST).Format("2006-01-02"), By: r.Name, Contract: l.Symbol, Side: "short",
+						Qty: st.Lot, Unit: "qty", Entry: t.Entry, EntryAt: t.EntryTime.In(market.IST).Format("02 Jan 15:04"),
+						Exit: t.Exit, ExitAt: t.ExitTime.In(market.IST).Format("15:04:05"), Why: why + " · straddle still open",
+						Gross: math.Round((t.Entry-t.Exit)*float64(st.Lot)*100) / 100}
+					if cerr == nil {
+						if c, err := stbtCharges(costs, r, &st.STBTState, l, t); err == nil {
+							row.Charges, row.Priced = c.Rupees(), true
+						}
+					}
+					row.Net = math.Round((row.Gross-row.Charges)*100) / 100
+					p.Trades = append(p.Trades, row)
+				}
 				x := fmt.Sprintf("%.0f %s %s", l.Strike, l.Right, l.State)
 				for _, t := range l.Trades {
 					x += fmt.Sprintf(" · ₹%.2f→₹%.2f (%s)", t.Entry, t.Exit, t.Reason)

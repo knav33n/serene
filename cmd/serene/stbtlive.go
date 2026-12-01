@@ -418,29 +418,18 @@ func stbtReport(ctx context.Context, client *slack.Client, channel string, r liv
 
 // stbtClosed posts the straddle's result after charges and records it.
 func stbtClosed(ctx context.Context, client *slack.Client, channel string, r live.STBTRules, st *live.STBTState, costs *cost.Schedule, report string) {
-	exch := market.NFO
-	if r.Exchange == "BFO" {
-		exch = market.BFO
-	}
 	var gross, charges market.Paise
 	var parts []string
 	trades := 0
 	for _, l := range st.Legs {
-		right := market.Call
-		if l.Right == "PE" {
-			right = market.Put
-		}
-		inst := market.Option(exch, r.Index, st.Expiry, market.Rupees(l.Strike), right, st.Lot)
 		for _, t := range l.Trades {
 			trades++
-			e, x := market.Rupees(t.Entry), market.Rupees(t.Exit)
-			gross += (e - x) * market.Paise(st.Lot)
-			c1, err1 := costs.Charges(market.Fill{Instrument: inst, Side: market.Sell, Qty: st.Lot, Price: e, Time: t.EntryTime, Kind: market.Traded})
-			c2, err2 := costs.Charges(market.Fill{Instrument: inst, Side: market.Buy, Qty: st.Lot, Price: x, Time: t.ExitTime, Kind: market.Traded})
-			if err := errors.Join(err1, err2); err != nil {
+			gross += (market.Rupees(t.Entry) - market.Rupees(t.Exit)) * market.Paise(st.Lot)
+			c, err := stbtCharges(costs, r, st, l, t)
+			if err != nil {
 				fmt.Fprintln(os.Stderr, "charges:", err)
 			}
-			charges += c1 + c2
+			charges += c
 			parts = append(parts, fmt.Sprintf("%.0f %s ₹%.2f→₹%.2f (%s)", l.Strike, l.Right, t.Entry, t.Exit, t.Reason))
 		}
 	}
@@ -456,6 +445,22 @@ func stbtClosed(ctx context.Context, client *slack.Client, channel string, r liv
 	if err := appendCSVRow(report, []string{"strategy", "entry_day", "expiry", "lot", "spot", "trades", "gross", "charges", "net"}, row); err != nil {
 		fmt.Fprintln(os.Stderr, "live report:", err)
 	}
+}
+
+// stbtCharges is one leg trade's charges: the sale and its buy-back.
+func stbtCharges(costs *cost.Schedule, r live.STBTRules, st *live.STBTState, l live.STBTLeg, t live.STBTTrade) (market.Paise, error) {
+	exch := market.NFO
+	if r.Exchange == "BFO" {
+		exch = market.BFO
+	}
+	right := market.Call
+	if l.Right == "PE" {
+		right = market.Put
+	}
+	inst := market.Option(exch, r.Index, st.Expiry, market.Rupees(l.Strike), right, st.Lot)
+	c1, err1 := costs.Charges(market.Fill{Instrument: inst, Side: market.Sell, Qty: st.Lot, Price: market.Rupees(t.Entry), Time: t.EntryTime, Kind: market.Traded})
+	c2, err2 := costs.Charges(market.Fill{Instrument: inst, Side: market.Buy, Qty: st.Lot, Price: market.Rupees(t.Exit), Time: t.ExitTime, Kind: market.Traded})
+	return c1 + c2, errors.Join(err1, err2)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

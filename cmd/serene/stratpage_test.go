@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"serene/internal/kite"
@@ -42,5 +43,40 @@ func TestStratPageReports(t *testing.T) {
 	}
 	if kiteSymbol("MCX:GOLDM:2027-01-05:FUT") != "GOLDM27JANFUT" || mcxSymbolName("SILVERM27FEBFUT") != "SILVERM" {
 		t.Fatal("symbols")
+	}
+}
+
+// 2026-12-01: the NIFTY straddle was still open (halted), so its CE sale, the
+// stop, and the re-entry and its stop were on the page only in the status.
+func TestStratPageSTBTOpenStraddleLegs(t *testing.T) {
+	dir := t.TempDir()
+	st := `{"Rules":"nifty_stbt_1dte","Active":true,"EntryDay":"2026-11-30","Expiry":"2026-12-01","Lot":65,"Spot":25915.3,"Legs":[
+	 {"Right":"CE","Symbol":"NIFTY26D0125900CE","Strike":25900,"State":"done","ReUsed":1,"Trades":[
+	  {"Entry":114.05,"Exit":159.55,"EntryTime":"2026-12-01T09:16:20+05:30","ExitTime":"2026-12-01T09:29:20+05:30","Reason":"sl"},
+	  {"Entry":113.9,"Exit":125.3,"EntryTime":"2026-12-01T09:53:20+05:30","ExitTime":"2026-12-01T12:17:20+05:30","Reason":"sl"}]},
+	 {"Right":"PE","Symbol":"NIFTY26D0125900PE","Strike":25900,"State":"open","Entry":81.75,"EntryT":"2026-11-30T13:05:20+05:30","Stop":81.75}],
+	 "Halted":"the stop order was cancelled outside serene ()"}`
+	if err := os.WriteFile(filepath.Join(dir, "stbt-nifty.json"), []byte(st), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stratCostsFile = "../../configs/costs.yaml"
+	noKite := func(context.Context) (*kite.Client, error) { return nil, errors.New("no kite in tests") }
+	p, err := stratPageData(context.Background(), noKite, "stbt", dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Trades) != 2 || len(p.Open) != 1 || p.Open[0].Contract != "NIFTY26D0125900PE" {
+		t.Fatalf("trades %+v open %+v", p.Trades, p.Open)
+	}
+	re := p.Trades[0] // newest first
+	if re.Contract != "NIFTY26D0125900CE" || re.Entry != 113.9 || re.EntryAt != "01 Dec 09:53" || re.ExitAt != "12:17:20" ||
+		!strings.HasPrefix(re.Why, "re-entry 1 · stop") || re.Gross != -741 || !re.Priced || re.Charges <= 0 {
+		t.Fatalf("re-entry %+v", re)
+	}
+	if first := p.Trades[1]; first.Entry != 114.05 || !strings.HasPrefix(first.Why, "stop") {
+		t.Fatalf("first %+v", first)
+	}
+	if p.Summary.Trades != 2 || p.Summary.Won != 0 {
+		t.Fatalf("summary %+v", p.Summary)
 	}
 }

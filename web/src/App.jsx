@@ -8,7 +8,7 @@ import { Logo, Message, Say, Spin, api } from "./ui.jsx";
 import { ThemeSwitch } from "./theme.jsx";
 
 // The live strategies' pages, by hash
-const PAGES = { macd: "macd_cross", stbt: "STBT", cloudmom: "CloudMomentum" };
+const PAGES = { macd: "MACD Cross", stbt: "STBT", cloudmom: "Cloud Momentum" };
 const tabOf = () => { const h = location.hash.slice(1); return h in PAGES ? h : "nifty"; };
 
 export default function App() {
