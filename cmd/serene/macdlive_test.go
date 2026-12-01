@@ -55,7 +55,7 @@ func TestMacdFirstCross(t *testing.T) {
 		}
 	}
 	add(prev.At(9, 15), 60, func(i int) float64 { return 100 })
-	// today: falls until 10:05, then rises; the first cross must come after 10:00
+	// today: falls until 10:05, then rises; the first cross must come after the start
 	add(d.At(9, 15), 120, func(i int) float64 {
 		if i < 50 {
 			return 100 - float64(i)
@@ -66,12 +66,12 @@ func TestMacdFirstCross(t *testing.T) {
 	if i < 0 {
 		t.Fatal("no cross")
 	}
-	if cs[i].Time.Before(d.At(10, 0)) || !(line[i] > sig[i]) || !(line[i-1] <= sig[i-1]) {
+	if cs[i].Time.Before(d.At(macdStartH, macdStartM)) || !(line[i] > sig[i]) || !(line[i-1] <= sig[i-1]) {
 		t.Fatalf("bad cross at %s", cs[i].Time)
 	}
-	// a cross before 10:00 only: none
+	// a cross before the start only: none
 	cs = cs[:60+40]
 	if j, _, _ := macdFirstCross(cs, d); j >= 0 {
-		t.Fatalf("cross before 10:00 counted: %s", cs[j].Time)
+		t.Fatalf("cross before the start counted: %s", cs[j].Time)
 	}
 }

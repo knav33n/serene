@@ -94,7 +94,7 @@ func stratPageData(ctx context.Context, kc func(context.Context) (*kite.Client, 
 	switch name {
 	case "macd":
 		p.Title = "macd_cross"
-		p.About = "NIFTY ATM CE/PE (10:00 open, round 100): buy the first 1m MACD(12,26,9) cross from 10:00 with ₹3L (or the whole margin if less) on Zerodha, Upstox and Fyers; sell at market at +2%, else the intraday square-off."
+		p.About = "NIFTY ATM CE/PE (" + macdStartLabel + " open, round 100): buy the first 1m MACD(12,26,9) cross from " + macdStartLabel + ", one trade a day, with ₹3L (or the whole margin if less) on Zerodha, Upstox and Fyers; LIMIT sell at +2% net of charges once the LTP reaches it, else the intraday square-off."
 		want, err = stratMACD(p, liveDir, filepath.Join(reportsDir, "live_macd.csv"), now)
 	case "stbt":
 		p.Title = "STBT straddles"
@@ -220,7 +220,7 @@ func stratMACD(p *stratPage, liveDir, report string, now time.Time) ([]string, e
 		return nil, errors.Join(err, serr)
 	}
 	if !ok || st.Strike == 0 {
-		s := "waits for NIFTY's 10:00 bar"
+		s := "waits for NIFTY's " + macdStartLabel + " bar"
 		if !market.NSETradingDay(market.DateOf(now)) {
 			s = "not a trading day"
 		} else if minuteOfDay(now) >= macdLiveEnd {
@@ -229,7 +229,7 @@ func stratMACD(p *stratPage, liveDir, report string, now time.Time) ([]string, e
 		p.Status = append(p.Status, stratPageStatus{Label: "today", Status: s})
 		return nil, err
 	}
-	p.Status = append(p.Status, stratPageStatus{Label: "today", Status: fmt.Sprintf("NIFTY 10:00 open %.2f → ATM %.0f, expiry %s", st.Open, st.Strike, st.Expiry)})
+	p.Status = append(p.Status, stratPageStatus{Label: "today", Status: fmt.Sprintf("NIFTY %s open %.2f → ATM %.0f, expiry %s", macdStartLabel, st.Open, st.Strike, st.Expiry)})
 	var want []string
 	for _, l := range st.Legs {
 		s := map[string]string{mlWatch: "watching for the first MACD buy cross", mlNone: "no trade: " + l.Note, mlMissed: "missed: " + l.Note}[l.Phase]

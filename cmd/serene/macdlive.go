@@ -23,10 +23,10 @@ import (
 )
 
 // macd_cross live (user, 2026-11-30): NIFTY ATM CE and PE, ATM = the NIFTY
-// 10:00 minute bar's open rounded to 100, fixed for the day, nearest expiry.
+// 9:35 minute bar's open rounded to 100 (10:00 until 2026-12-01), fixed for the day, nearest expiry.
 // On each contract's 1-minute chart, buy at the first bullish MACD(12,26,9)
 // cross (MACD line closes above the signal line) of a bar starting at or
-// after 10:00. One trade a day (user, 2026-12-01): whichever of CE and PE
+// after 9:35. One trade a day (user, 2026-12-01): whichever of CE and PE
 // crosses first is bought and the other stops watching; when both first
 // cross on the same bar, the larger MACD−signal gap wins (user). The trade
 // goes on each of Zerodha, Upstox and Fyers (user, 2026-11-30). If a broker
@@ -52,11 +52,13 @@ import (
 // freeze quantity; a broker that can't be reached (no login) is skipped and
 // the others still trade.
 const (
-	macdLiveFrom      = 10 * 60     // ATM bar and the first bar that may cross
-	macdLiveLastEntry = 15*60 + 15  // no buys after
-	macdLiveSweep     = 15*60 + 29  // after every broker's intraday square-off
-	macdLiveEnd       = 15*60 + 35  // service idles after
-	macdLiveStart     = 9*60 + 59   // service wakes
+	macdLiveLastEntry = 15*60 + 15                     // no buys after
+	macdLiveSweep     = 15*60 + 29                     // after every broker's intraday square-off
+	macdLiveEnd       = 15*60 + 35                     // service idles after
+	macdLiveStart     = macdStartH*60 + macdStartM - 1 // service wakes
+	macdStartH        = 9                              // the ATM is the open of this minute's NIFTY bar,
+	macdStartM        = 35                             // and crosses count from it (user, 2026-12-01: 9:35, was 10:00)
+	macdStartLabel    = "9:35"
 	macdCapital       = 300000.0    // ₹ per trade per broker
 	macdFreeze        = int64(1755) // NIFTY freeze quantity
 	macdLiveStale     = 3 * time.Minute
@@ -333,7 +335,7 @@ func (r *macdRun) run() error {
 		return nil
 	}
 	if r.st.Strike == 0 {
-		if err := sleepCtx(r.ctx, time.Until(r.day.At(10, 1).Add(2*time.Second))); err != nil {
+		if err := sleepCtx(r.ctx, time.Until(r.day.At(macdStartH, macdStartM+1).Add(2*time.Second))); err != nil {
 			return err
 		}
 	}
@@ -565,7 +567,7 @@ func niftyExpiries(byKey map[string]kite.Instrument, d market.Date) []market.Dat
 	return out
 }
 
-// pickATM fixes the day's strike from the NIFTY 10:00 bar's open; false
+// pickATM fixes the day's strike from the NIFTY start bar's open; false
 // (no error) until Kite has that bar.
 func (r *macdRun) pickATM() (bool, error) {
 	st, err := macdPick(r.ctx, r.kc, r.byKey, r.day)
@@ -580,19 +582,19 @@ func (r *macdRun) pickATM() (bool, error) {
 	for _, b := range r.brokers {
 		names = append(names, brokerTitle(b))
 	}
-	r.post(fmt.Sprintf(":compass: *%s* %s: NIFTY 10:00 open %.2f → ATM *%.0f*, expiry %s (next %s), lot %d. Watching %s and %s for the first 1m MACD(12,26,9) buy cross; ₹%.0f per trade on each of %s (or its whole margin if less), target +2%% net of charges, intraday.",
-		macdName, r.day, st.Open, st.Strike, st.Expiry, st.Next, st.Lot, st.Legs[0].Symbol, st.Legs[1].Symbol, r.capital, strings.Join(names, ", ")))
+	r.post(fmt.Sprintf(":compass: *%s* %s: NIFTY %s open %.2f → ATM *%.0f*, expiry %s (next %s), lot %d. Watching %s and %s for the first 1m MACD(12,26,9) buy cross; ₹%.0f per trade on each of %s (or its whole margin if less), target +2%% net of charges, intraday.",
+		macdName, r.day, macdStartLabel, st.Open, st.Strike, st.Expiry, st.Next, st.Lot, st.Legs[0].Symbol, st.Legs[1].Symbol, r.capital, strings.Join(names, ", ")))
 	return true, nil
 }
 
 func macdPick(ctx context.Context, kc *kite.Client, byKey map[string]kite.Instrument, d market.Date) (*macdLiveState, error) {
-	cs, err := kc.Candles(ctx, niftyIndexToken, "minute", d.At(10, 0), d.At(10, 1), false)
+	cs, err := kc.Candles(ctx, niftyIndexToken, "minute", d.At(macdStartH, macdStartM), d.At(macdStartH, macdStartM+1), false)
 	if err != nil {
 		return nil, fmt.Errorf("NIFTY index candles: %w", err)
 	}
-	if len(cs) == 0 || !cs[0].Time.Equal(d.At(10, 0)) {
-		if time.Now().After(d.At(10, 10)) {
-			return nil, fmt.Errorf("Kite has no NIFTY 10:00 bar on %s", d)
+	if len(cs) == 0 || !cs[0].Time.Equal(d.At(macdStartH, macdStartM)) {
+		if time.Now().After(d.At(macdStartH, macdStartM+10)) {
+			return nil, fmt.Errorf("Kite has no NIFTY %s bar on %s", macdStartLabel, d)
 		}
 		return nil, nil
 	}
@@ -645,7 +647,7 @@ func (r *macdRun) minute(now time.Time) error {
 		for i := range r.st.Legs {
 			if l := &r.st.Legs[i]; l.Phase == mlWatch {
 				l.Phase, l.Note = mlNone, "no MACD buy cross by 15:15"
-				r.post(fmt.Sprintf(":zzz: %s %s: no MACD buy cross from 10:00 to 15:15, no trade.", macdName, l.Symbol))
+				r.post(fmt.Sprintf(":zzz: %s %s: no MACD buy cross from %s to 15:15, no trade.", macdName, l.Symbol, macdStartLabel))
 				if err := r.save(); err != nil {
 					return err
 				}
@@ -708,7 +710,7 @@ func macdCandles(ctx context.Context, kc *kite.Client, token int64, d market.Dat
 	return out, nil
 }
 
-// macdFirstCross is the first bar of d starting at or after 10:00 whose MACD
+// macdFirstCross is the first bar of d starting at or after the start minute whose MACD
 // line closes above its signal line after being at or below it on the bar
 // before; -1 if none. It also returns each bar's MACD and signal.
 func macdFirstCross(cs []kite.Candle, d market.Date) (int, []float64, []float64) {
@@ -731,7 +733,7 @@ func macdFirstCross(cs []kite.Candle, d market.Date) (int, []float64, []float64)
 			break
 		}
 	}
-	from := d.At(10, 0)
+	from := d.At(macdStartH, macdStartM)
 	for i := 1; i < len(cs); i++ {
 		if cs[i].Time.Before(from) || market.DateOf(cs[i].Time.In(market.IST)) != d || math.IsNaN(sig[i-1]) {
 			continue
@@ -1509,10 +1511,10 @@ func macdLiveCheck(ctx context.Context, kc *kite.Client, cl *clients, brokers []
 	}
 	day, dayAt, dayGap := "", time.Time{}, 0.0
 	if st == nil {
-		fmt.Println("no NIFTY 10:00 bar yet for", d)
+		fmt.Println("no NIFTY", macdStartLabel, "bar yet for", d)
 	} else {
 		r.st = *st
-		fmt.Printf("%s: NIFTY 10:00 open %.2f → ATM %.0f, expiry %s (next %s), lot %d\n", d, st.Open, st.Strike, st.Expiry, st.Next, st.Lot)
+		fmt.Printf("%s: NIFTY %s open %.2f → ATM %.0f, expiry %s (next %s), lot %d\n", d, macdStartLabel, st.Open, st.Strike, st.Expiry, st.Next, st.Lot)
 		now := time.Now()
 		if end := d.At(15, 30); now.After(end) {
 			now = end
@@ -1525,7 +1527,7 @@ func macdLiveCheck(ctx context.Context, kc *kite.Client, cl *clients, brokers []
 			}
 			i, line, sig := macdFirstCross(cs, d)
 			if i < 0 {
-				fmt.Printf("  %s: no MACD buy cross from 10:00 (%d bars)\n", l.Symbol, len(cs))
+				fmt.Printf("  %s: no MACD buy cross from %s (%d bars)\n", l.Symbol, macdStartLabel, len(cs))
 				continue
 			}
 			if g := line[i] - sig[i]; day == "" || cs[i].Time.Before(dayAt) || (cs[i].Time.Equal(dayAt) && g > dayGap) {

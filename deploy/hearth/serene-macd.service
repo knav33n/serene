@@ -1,5 +1,5 @@
 [Unit]
-Description=serene macd_cross: NIFTY ATM CE/PE (10:00 open, round 100), buy the first 1m MACD(12,26,9) cross from 10:00 with ₹3L (or the whole margin if less) on each of Zerodha, Upstox and Fyers intraday, sell at market at +2% watched on the Kite websocket; 10:00–15:35 IST on trading days, Slack C0CMXPP7EKG
+Description=serene macd_cross: NIFTY ATM CE/PE (9:35 open, round 100), buy the first 1m MACD(12,26,9) cross from 9:35, one trade a day, with ₹3L (or the whole margin if less) on each of Zerodha, Upstox and Fyers intraday; LIMIT sell at +2% net of charges, placed once the Kite LTP reaches it; 9:34–15:35 IST on trading days, Slack C0CMXPP7EKG
 Wants=network-online.target
 After=network-online.target postgresql.service
 
