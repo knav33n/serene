@@ -63,6 +63,7 @@ type fake struct {
 	held      map[string]int64
 	failPlace bool // the request fails but the order is placed
 	lostPlace bool // the request fails and nothing is placed
+	slowCxl   bool // a cancel is accepted but the order stays Open (CANCEL PENDING)
 	n         int
 }
 
@@ -101,7 +102,9 @@ func (f *fake) Cancel(_ context.Context, id string) error {
 	if o.Status != Open {
 		return errors.New("not open")
 	}
-	o.Status = Cancelled
+	if !f.slowCxl {
+		o.Status = Cancelled
+	}
 	f.log = append(f.log, "cancel "+id)
 	return nil
 }

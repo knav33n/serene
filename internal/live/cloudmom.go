@@ -25,7 +25,14 @@ type CMStop struct {
 	Price   market.Paise `json:"price"`
 	Day     market.Date  `json:"day"`
 	Placed  time.Time    `json:"placed"`
+	// Cancelling: serene asked Kite to cancel it for a close-based exit;
+	// Kite confirms asynchronously (CANCEL PENDING), so a CANCELLED stop
+	// seen after this is serene's own cancel, never an outside one.
+	Cancelling bool `json:"cancelling,omitempty"`
 }
+
+// cmCancelWait is how long CancelStop waits between looks at a pending cancel.
+var cmCancelWait = time.Second
 
 // CMState is one commodity's live state.
 type CMState struct {
@@ -118,7 +125,7 @@ func CheckStop(ctx context.Context, b Broker, st *CMState, now, closeAt time.Tim
 		st.Stop = nil
 		// MCX cancels open DAY orders at the close, so a cancel seen from
 		// the close on is the lapse, not a hand cancel.
-		if !s.Day.Before(today) && now.Before(closeAt) && st.Qty != 0 {
+		if !s.Cancelling && !s.Day.Before(today) && now.Before(closeAt) && st.Qty != 0 {
 			return append(evs, st.halt(fmt.Sprintf("the stop %s for %s was cancelled outside serene", s.ID, s.Key))...), nil
 		}
 		return evs, nil
@@ -145,26 +152,42 @@ func CancelStop(ctx context.Context, b Broker, st *CMState, now time.Time) ([]MC
 			return evs, err
 		}
 	}
-	cerr := b.Cancel(ctx, s.ID)
-	os, err := b.Order(ctx, s.ID)
-	if err != nil {
-		return nil, err
+	var cerr error
+	if !s.Cancelling {
+		cerr = b.Cancel(ctx, s.ID)
+		s.Cancelling = true
 	}
-	switch os.Status {
-	case Complete:
-		return []MCXEvent{st.stopFill(s, os.Filled, os.Average, now)}, nil
-	case Cancelled, Rejected:
-		var evs []MCXEvent
-		if os.Filled > 0 {
-			evs = append(evs, st.stopFill(s, os.Filled, os.Average, now))
+	for try := 0; ; try++ {
+		os, err := b.Order(ctx, s.ID)
+		if err != nil {
+			return nil, err
 		}
-		st.Stop = nil
-		return evs, nil
+		switch os.Status {
+		case Complete:
+			return []MCXEvent{st.stopFill(s, os.Filled, os.Average, now)}, nil
+		case Cancelled, Rejected:
+			var evs []MCXEvent
+			if os.Filled > 0 {
+				evs = append(evs, st.stopFill(s, os.Filled, os.Average, now))
+			}
+			st.Stop = nil
+			return evs, nil
+		}
+		if cerr != nil {
+			s.Cancelling = false // ask again next run
+			return nil, fmt.Errorf("cancel stop %s: %w", s.ID, cerr)
+		}
+		if try == 4 {
+			// still CANCEL PENDING: the stop stays in the state and the
+			// caller waits; the next run finds it cancelled and exits
+			return nil, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(cmCancelWait):
+		}
 	}
-	if cerr != nil {
-		return nil, fmt.Errorf("cancel stop %s: %w", s.ID, cerr)
-	}
-	return nil, fmt.Errorf("stop %s still %v after cancel", s.ID, os.Status)
 }
 
 // EnsureStop keeps the stop order at the chart level while the position is

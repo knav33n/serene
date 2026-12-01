@@ -190,3 +190,36 @@ func TestCancelStopThatFilledFirstIsTheExit(t *testing.T) {
 		t.Fatal(f.log)
 	}
 }
+
+// 2026-12-01 16:00: the cloud_flip exit cancelled the GOLDM stop, Kite said
+// CANCEL PENDING, the run errored, and the next one took the CANCELLED stop
+// for an outside cancel and halted with the short still open.
+func TestCancelStopPendingWaitsThenExits(t *testing.T) {
+	ctx := context.Background()
+	defer func(w time.Duration) { cmCancelWait = w }(cmCancelWait)
+	cmCancelWait = 0
+	f := newFake(0)
+	st := longJan(f)
+	if _, _, err := EnsureStop(ctx, f, st, market.Rupees(126000), cmStopCfg(), t0); err != nil {
+		t.Fatal(err)
+	}
+	st.Want = 0 // a close-based exit
+	f.slowCxl = true
+	now := t0.Add(10 * time.Minute)
+	if _, err := CancelStop(ctx, f, st, now); err != nil || st.Stop == nil || !st.Stop.Cancelling {
+		t.Fatal(st.Stop, err)
+	}
+	n := len(f.log)
+	if _, err := CancelStop(ctx, f, st, now); err != nil || len(f.log) != n { // no second cancel
+		t.Fatal(f.log[n:], err)
+	}
+	f.orders["1"].Status = Cancelled
+	// the next run: CheckStop sees serene's own cancel, not an outside one
+	if _, err := CheckStop(ctx, f, st, now.Add(time.Minute), cmClose); err != nil || st.Halted != "" || st.Stop != nil {
+		t.Fatal(st.Halted, st.Stop, err)
+	}
+	mstep(t, f, &st.MCXState, tgt(0, jan, 126000), mcxCfg(), now.Add(time.Minute))
+	if !strings.HasPrefix(f.last(), "place 2 SELL LIMIT 1") {
+		t.Fatal(f.log)
+	}
+}
