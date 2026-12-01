@@ -96,6 +96,7 @@ type STBTLeg struct {
 	Kind     string
 	OrderDay string // DAY orders lapse at the close
 	Chase    int
+	Cancel   bool // serene asked Kite to cancel Order at the exit
 	Trades   []STBTTrade
 }
 
@@ -217,6 +218,9 @@ type stbtPass struct {
 	ltp  map[string]float64
 	evs  []STBTEvent
 	exch string
+	// exiting: the exit time has come, so a CANCELLED order is serene's own
+	// exit cancel (Kite confirms it asynchronously), never an outside one
+	exiting bool
 }
 
 func (p *stbtPass) ev(kind string, l *STBTLeg, f string, a ...any) {
@@ -241,7 +245,7 @@ func (p *stbtPass) place(l *STBTLeg, kind string, o kite.OrderRequest) error {
 	p.st.Seq++
 	tag := fmt.Sprintf("stbt%s%d", strings.ToLower(p.r.Index[:1]), p.st.Seq)
 	o.Exchange, o.Symbol, o.Product, o.Qty, o.Tag = p.exch, l.Symbol, "NRML", p.st.Lot, tag
-	l.OrderTag, l.Kind, l.OrderDay, l.Order, l.Chase = tag, kind, market.DateOf(p.now.In(market.IST)).String(), "", 0
+	l.OrderTag, l.Kind, l.OrderDay, l.Order, l.Chase, l.Cancel = tag, kind, market.DateOf(p.now.In(market.IST)).String(), "", 0, false
 	id, err := p.b.Place(p.ctx, o)
 	if err != nil {
 		return fmt.Errorf("place %s %s %s: %w", l.Symbol, o.Side, o.Type, err)
@@ -251,7 +255,7 @@ func (p *stbtPass) place(l *STBTLeg, kind string, o kite.OrderRequest) error {
 }
 
 func (p *stbtPass) clearOrder(l *STBTLeg) {
-	l.Order, l.OrderTag, l.Kind, l.OrderDay, l.Chase = "", "", "", "", 0
+	l.Order, l.OrderTag, l.Kind, l.OrderDay, l.Chase, l.Cancel = "", "", "", "", 0, false
 }
 
 // StepSTBT runs one pass. pick is non-nil only when WantsPick was true.
@@ -294,15 +298,15 @@ func StepSTBT(ctx context.Context, b STBTBroker, m STBTMarket, st *STBTState, r 
 	if p.ltp, err = m.LTP(ctx, syms); err != nil {
 		return p.evs, err
 	}
+	p.exiting = today == st.Expiry && minuteOf(now) >= hm(r.Exit) || st.Expiry.Before(today)
 	for i := range st.Legs {
 		if err := p.follow(&st.Legs[i]); err != nil {
 			return p.evs, err
 		}
 	}
-	exitNow := today == st.Expiry && minuteOf(now) >= hm(r.Exit) || st.Expiry.Before(today)
 	for i := range st.Legs {
 		l := &st.Legs[i]
-		if exitNow {
+		if p.exiting {
 			if err := p.exit(l); err != nil {
 				return p.evs, err
 			}
@@ -380,8 +384,10 @@ func (p *stbtPass) follow(l *STBTLeg) error {
 		if o.Filled > 0 {
 			return p.halt(l, "the %s order %s was cancelled after %d of %d filled", l.Kind, o.ID, o.Filled, o.Qty)
 		}
-		if l.Kind == KindExit {
-			p.clearOrder(l) // resent by exit
+		if l.Kind == KindExit || p.exiting {
+			// a lapsed buy-back is resent by exit; any other order cancelled
+			// at the exit was cancelled by exit, and exit now buys back
+			p.clearOrder(l)
 			return nil
 		}
 		if !p.now.Before(market.NSESession.Close(market.DateOf(p.now.In(market.IST)))) {
@@ -523,7 +529,11 @@ func (p *stbtPass) exit(l *STBTLeg) error {
 		return nil // an unconfirmed place: follow resolves it first
 	}
 	if l.Order != "" {
-		cerr := p.b.Cancel(p.ctx, l.Order)
+		var cerr error
+		if !l.Cancel {
+			cerr = p.b.Cancel(p.ctx, l.Order)
+			l.Cancel = true
+		}
 		o, err := p.b.Order(p.ctx, l.Order)
 		if err != nil {
 			return err
@@ -539,7 +549,13 @@ func (p *stbtPass) exit(l *STBTLeg) error {
 			}
 			p.clearOrder(l)
 		default:
-			return fmt.Errorf("cancel %s at the exit: still %s (%v)", o.ID, o.Status, cerr)
+			// Kite cancels asynchronously (CANCEL PENDING): Busy repeats
+			// the pass in seconds, and follow clears it once CANCELLED
+			if cerr != nil {
+				l.Cancel = false // ask again next pass
+				return fmt.Errorf("cancel %s at the exit: %w (status %s)", o.ID, cerr, o.Status)
+			}
+			return nil
 		}
 	}
 	if l.State != LegOpen {
@@ -557,7 +573,7 @@ func (p *stbtPass) exit(l *STBTLeg) error {
 // triggered order is being chased, or a place is unconfirmed.
 func (s *STBTState) Busy() bool {
 	for _, l := range s.Legs {
-		if l.Kind == KindExit || l.Chase > 0 || (l.Order == "" && l.OrderTag != "") {
+		if l.Kind == KindExit || l.Chase > 0 || l.Cancel || (l.Order == "" && l.OrderTag != "") {
 			return true
 		}
 	}

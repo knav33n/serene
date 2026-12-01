@@ -18,6 +18,7 @@ type stbtFake struct {
 	log     []string
 	held    map[string]int64
 	lostAck bool // the place reaches Kite but the call fails
+	slowCxl bool // Kite answers a cancel with CANCEL PENDING
 }
 
 func newSTBTFake() *stbtFake {
@@ -53,6 +54,9 @@ func (f *stbtFake) Cancel(_ context.Context, id string) error {
 		return errors.New("already complete")
 	}
 	x.Status = "CANCELLED"
+	if f.slowCxl {
+		x.Status = "CANCEL PENDING"
+	}
 	f.log = append(f.log, "cancel "+id)
 	return nil
 }
@@ -257,6 +261,62 @@ func TestSTBTCancelAfterCloseIsALapse(t *testing.T) {
 	}
 	if o := f.working("NIFTY26DEC26000PE"); o == nil || o.Side != "BUY" || o.Type != "SL" {
 		t.Fatalf("pe stop re-placed %+v (log %v)", o, f.log)
+	}
+}
+
+// 2026-12-01: Kite answered the exit's cancel of the PE stop with CANCEL
+// PENDING; the pass errored, and the next one took the CANCELLED stop for an
+// outside cancel and halted with the leg still short.
+func TestSTBTExitCancelPending(t *testing.T) {
+	f, m := newSTBTFake(), &stbtMkt{ltp: map[string]float64{"NIFTY26DEC26000CE": 100, "NIFTY26DEC26000PE": 80}}
+	st := &STBTState{}
+	ce, pe := "NIFTY26DEC26000CE", "NIFTY26DEC26000PE"
+	stbtStep(t, f, m, st, at(mon, 13, 0), niftyPick())
+	f.fill(t, pe, 76)
+	stbtStep(t, f, m, st, at(mon, 13, 5), nil)
+	for _, o := range f.orders { // Monday's DAY orders lapse; re-placed at 09:15
+		if o.Status == "TRIGGER PENDING" {
+			o.Status = "CANCELLED"
+		}
+	}
+	stbtStep(t, f, m, st, at(tue, 9, 15), nil)
+	stop := f.orders[st.Legs[1].Order]
+	if stop == nil || stop.Side != "BUY" || stop.Type != "SL" || stop.Status != "TRIGGER PENDING" {
+		t.Fatalf("pe stop %+v", stop)
+	}
+
+	f.slowCxl = true
+	m.ltp[pe] = 2
+	stbtStep(t, f, m, st, at(tue, 15, 15), nil)
+	if st.Halted != "" || !st.Busy() || stop.Status != "CANCEL PENDING" {
+		t.Fatalf("halted %q busy %v stop %+v", st.Halted, st.Busy(), stop)
+	}
+	n := len(f.log)
+	stbtStep(t, f, m, st, at(tue, 15, 15), nil) // still pending: wait, don't cancel again
+	if len(f.log) != n {
+		t.Fatalf("re-sent: %v", f.log[n:])
+	}
+
+	for _, o := range f.orders {
+		if o.Status == "CANCEL PENDING" {
+			o.Status = "CANCELLED"
+		}
+	}
+	stbtStep(t, f, m, st, at(tue, 15, 16), nil)
+	if st.Halted != "" {
+		t.Fatal(st.Halted)
+	}
+	o := f.working(pe)
+	if o == nil || o.Side != "BUY" || o.Type != "LIMIT" || st.Legs[1].Kind != KindExit {
+		t.Fatalf("buy-back %+v (log %v)", o, f.log)
+	}
+	if f.working(ce) != nil || st.Legs[0].State != LegDone {
+		t.Fatalf("ce %+v", st.Legs[0])
+	}
+	f.fill(t, pe, 2.05)
+	evs := stbtStep(t, f, m, st, at(tue, 15, 16), nil)
+	if st.Active || evs[len(evs)-1].Kind != "closed" || f.held[pe] != 0 {
+		t.Fatalf("closed %+v held %v", evs, f.held)
 	}
 }
 
