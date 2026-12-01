@@ -9,7 +9,12 @@ import (
 	"serene/internal/market"
 )
 
-func cmStopCfg() CMStopConfig { return CMStopConfig{Tick: market.Rupees(1), Buffer: 0.01, TagCode: "cg"} }
+// cmClose is the session close on t0's day; t0 is well before it.
+var cmClose = t0.Add(time.Hour)
+
+func cmStopCfg() CMStopConfig {
+	return CMStopConfig{Tick: market.Rupees(1), Buffer: 0.01, TagCode: "cg"}
+}
 
 // longJan is a 1-lot GOLDM Jan long, stop level 124819.4.
 func longJan(f *fake) *CMState {
@@ -81,7 +86,7 @@ func TestStopFillClosesPosition(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.fill("1", 1, 124810)
-	evs, err := CheckStop(ctx, f, st, t0.Add(time.Minute))
+	evs, err := CheckStop(ctx, f, st, t0.Add(time.Minute), cmClose)
 	if err != nil || len(evs) != 1 || evs[0].Fill == nil || !evs[0].Fill.Close {
 		t.Fatal(evs, err)
 	}
@@ -99,11 +104,24 @@ func TestStopLapsedOvernightIsPlacedAgain(t *testing.T) {
 	}
 	f.orders["1"].Status = Cancelled // MCX lapses DAY orders at the close
 	next := t0.Add(23 * time.Hour)
-	if _, err := CheckStop(ctx, f, st, next); err != nil || st.Stop != nil || st.Halted != "" {
+	if _, err := CheckStop(ctx, f, st, next, cmClose); err != nil || st.Stop != nil || st.Halted != "" {
 		t.Fatal(st.Stop, st.Halted, err)
 	}
 	if _, _, err := EnsureStop(ctx, f, st, market.Rupees(126000), cmStopCfg(), next); err != nil || !strings.HasPrefix(f.last(), "place 2 SELL SL") {
 		t.Fatal(f.last(), err)
+	}
+}
+
+func TestStopLapsedAtCloseIsNotAHalt(t *testing.T) {
+	ctx := context.Background()
+	f := newFake(0)
+	st := longJan(f)
+	if _, _, err := EnsureStop(ctx, f, st, market.Rupees(126000), cmStopCfg(), t0); err != nil {
+		t.Fatal(err)
+	}
+	f.orders["1"].Status = Cancelled // MCX cancels DAY orders at 23:55
+	if _, err := CheckStop(ctx, f, st, cmClose.Add(2*time.Minute), cmClose); err != nil || st.Stop != nil || st.Halted != "" {
+		t.Fatal(st.Stop, st.Halted, err)
 	}
 }
 
@@ -115,7 +133,7 @@ func TestStopCancelledOutsideSameDayHalts(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.orders["1"].Status = Cancelled
-	if _, err := CheckStop(ctx, f, st, t0.Add(time.Minute)); err != nil || st.Halted == "" {
+	if _, err := CheckStop(ctx, f, st, t0.Add(time.Minute), cmClose); err != nil || st.Halted == "" {
 		t.Fatal(st.Halted, err)
 	}
 }
@@ -128,7 +146,7 @@ func TestStopRejectedHalts(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.orders["1"].Status = Rejected
-	if _, err := CheckStop(ctx, f, st, t0.Add(time.Minute)); err != nil || !strings.Contains(st.Halted, "WITHOUT a stop") {
+	if _, err := CheckStop(ctx, f, st, t0.Add(time.Minute), cmClose); err != nil || !strings.Contains(st.Halted, "WITHOUT a stop") {
 		t.Fatal(st.Halted, err)
 	}
 }

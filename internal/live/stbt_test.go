@@ -234,6 +234,42 @@ func TestSTBTLifecycle(t *testing.T) {
 	}
 }
 
+func TestSTBTCancelAfterCloseIsALapse(t *testing.T) {
+	f, m := newSTBTFake(), &stbtMkt{ltp: map[string]float64{"NIFTY26DEC26000CE": 100, "NIFTY26DEC26000PE": 80}}
+	st := &STBTState{}
+	stbtStep(t, f, m, st, at(mon, 13, 0), niftyPick())
+	f.fill(t, "NIFTY26DEC26000PE", 76)
+	stbtStep(t, f, m, st, at(mon, 13, 5), nil)
+	// Zerodha cancels the CE trigger and the PE stop after the close
+	for _, o := range f.orders {
+		if o.Status == "TRIGGER PENDING" {
+			o.Status = "CANCELLED"
+		}
+	}
+	stbtStep(t, f, m, st, at(mon, 15, 45), nil)
+	if st.Halted != "" {
+		t.Fatal(st.Halted)
+	}
+	// the next morning both are placed again: CE trigger and PE stop
+	stbtStep(t, f, m, st, at(tue, 9, 15), nil)
+	if o := f.working("NIFTY26DEC26000CE"); o == nil || o.Side != "SELL" || o.Trigger != 95 {
+		t.Fatalf("ce re-armed %+v (log %v)", o, f.log)
+	}
+	if o := f.working("NIFTY26DEC26000PE"); o == nil || o.Side != "BUY" || o.Type != "SL" {
+		t.Fatalf("pe stop re-placed %+v (log %v)", o, f.log)
+	}
+}
+
+func TestSTBTCancelInSessionHalts(t *testing.T) {
+	f, m := newSTBTFake(), &stbtMkt{ltp: map[string]float64{"NIFTY26DEC26000CE": 100, "NIFTY26DEC26000PE": 80}}
+	st := &STBTState{}
+	stbtStep(t, f, m, st, at(mon, 13, 0), niftyPick())
+	f.working("NIFTY26DEC26000CE").Status = "CANCELLED"
+	if _, err := StepSTBT(context.Background(), f, m, st, NiftySTBT, DefaultSTBTConfig, at(mon, 13, 1), nil); err == nil || st.Halted == "" {
+		t.Fatalf("no halt: %v", err)
+	}
+}
+
 func TestSTBTOvernightMismatchHalts(t *testing.T) {
 	f, m := newSTBTFake(), &stbtMkt{ltp: map[string]float64{"NIFTY26DEC26000CE": 100, "NIFTY26DEC26000PE": 80}}
 	st := &STBTState{}

@@ -384,6 +384,11 @@ func (p *stbtPass) follow(l *STBTLeg) error {
 			p.clearOrder(l) // resent by exit
 			return nil
 		}
+		if !p.now.Before(market.NSESession.Close(market.DateOf(p.now.In(market.IST)))) {
+			// Zerodha cancels open DAY orders after the close: the lapse,
+			// not a hand cancel. The next morning re-arms it.
+			return nil
+		}
 		return p.halt(l, "the %s order %s was cancelled outside serene (%s)", l.Kind, o.ID, o.StatusMessage)
 	case "OPEN":
 		// a triggered SL or a LIMIT still working: chase it through the touch

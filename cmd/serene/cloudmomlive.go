@@ -277,7 +277,7 @@ func (r *cmRun) step() (rerr error) {
 	}()
 
 	// 1. The stop.
-	evs, err := live.CheckStop(r.ctx, b, &st, now)
+	evs, err := live.CheckStop(r.ctx, b, &st, now, sc)
 	r.evs = append(r.evs, evs...)
 	if err != nil {
 		return err

@@ -73,9 +73,10 @@ func (st *CMState) stopFill(s *CMStop, filled int64, avg market.Paise, now time.
 }
 
 // CheckStop follows the stop order: a fill closes the position; one that
-// lapsed overnight is dropped so it is placed again; a rejection or a cancel
-// from outside serene halts.
-func CheckStop(ctx context.Context, b Broker, st *CMState, now time.Time) ([]MCXEvent, error) {
+// lapsed at the session close (closeAt) or overnight is dropped so it is
+// placed again; a rejection or a cancel from outside serene during the
+// session halts.
+func CheckStop(ctx context.Context, b Broker, st *CMState, now, closeAt time.Time) ([]MCXEvent, error) {
 	s := st.Stop
 	if s == nil || st.Halted != "" {
 		return nil, nil
@@ -115,7 +116,9 @@ func CheckStop(ctx context.Context, b Broker, st *CMState, now time.Time) ([]MCX
 			evs = append(evs, st.stopFill(s, os.Filled, os.Average, now))
 		}
 		st.Stop = nil
-		if !s.Day.Before(today) && st.Qty != 0 {
+		// MCX cancels open DAY orders at the close, so a cancel seen from
+		// the close on is the lapse, not a hand cancel.
+		if !s.Day.Before(today) && now.Before(closeAt) && st.Qty != 0 {
 			return append(evs, st.halt(fmt.Sprintf("the stop %s for %s was cancelled outside serene", s.ID, s.Key))...), nil
 		}
 		return evs, nil
@@ -135,7 +138,7 @@ func CancelStop(ctx context.Context, b Broker, st *CMState, now time.Time) ([]MC
 		return nil, nil
 	}
 	if s.ID == "" {
-		if evs, err := CheckStop(ctx, b, st, now); err != nil || st.Stop == nil || st.Stop.ID == "" {
+		if evs, err := CheckStop(ctx, b, st, now, now.Add(time.Hour)); err != nil || st.Stop == nil || st.Stop.ID == "" {
 			if err == nil && st.Stop != nil {
 				err = fmt.Errorf("stop %s isn't listed yet; will cancel next run", s.Tag)
 			}
