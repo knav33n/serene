@@ -111,6 +111,7 @@ Not built yet:
   serene forward signals      [--fetch] [--slack] [--strategies goldm_ema_15m,goldm_hma_1h,silverm_ema_15m,silverm_hma_1h,ema_cross_first]   (new forward-test entries/exits, no P&L)
   serene forward buttons-test [--strategy goldm_hma_1h] [--side buy] [--channel ID]   (post a test futures button; click them against serene manual --slack --slack-dry-run)
   serene paper ticks          [--dir data/ticks] [--paper data/paper]   (long-running: Kite full-mode ticks of the ATM and ±100 NIFTY, SENSEX and BANKNIFTY CE/PE, the NIFTY 50 index and NIFTY's nearest future, 09:14–15:31 on trading days, into data/ticks)
+  serene paper depth          [--slack] [--until 2027-01-01] [--replay D] [--probe 30s] [--upstox-mode full_d30|full]   (long-running: NIFTY ATM CE/PE depth from Fyers TBT (50 levels) and Upstox, 09:14–15:31 on trading days, recorded to data/depth; OBI and OFI paper trades per feed, one summary a day at 15:20 to SLACK_OBI_CHANNEL / SLACK_OFI_CHANNEL)
   serene live macd            [--slack] [--check] [--replay D] [--channel C0CMXPP7EKG] [--capital 300000] [--brokers zerodha,upstox,fyers]   (macd_cross: NIFTY ATM (9:35 open, round 100) CE/PE, buy the first 1m MACD 12/26/9 cross from 9:35, one trade a day, per broker: margin <₹3L all on ATM, ₹3–5L ₹3L ATM + rest 1-strike ITM, >₹5L half ATM/half ITM capped at ₹8L total, +2% net of charges → LIMIT sell once reached; intraday; held contract → next expiry)
   serene live stbt            [--slack] [--check] [--only nifty|sensex]   (1DTE ATM straddles, STBT: NIFTY 13:00 W&T −5 / SENSEX 11:00 W&T −10, SL 40% trail 20/10, re-entry at cost; 1 lot each on Zerodha NRML)
   serene live cloudmom        [--slack] [--check] [--names GOLDM,SILVERM] [--channel C0CGPBDNDB5]   (CloudMomentum aggressive: 1h, long+short, 3/5 vote, swing break, 3×ATR SL order; 1 lot each on Zerodha NRML)
@@ -286,6 +287,8 @@ func run(ctx context.Context, args []string) error {
 		return runSlackDelete(ctx, rest)
 	case "paper ticks":
 		return runTicks(ctx, rest)
+	case "paper depth":
+		return runDepth(ctx, rest)
 	case "live stbt":
 		return runLiveSTBT(ctx, rest)
 	case "live macd":
