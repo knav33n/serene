@@ -115,7 +115,7 @@ Not built yet:
   serene live macd            [--slack] [--check] [--replay D] [--channel C0CMXPP7EKG] [--capital 300000] [--brokers zerodha,upstox,fyers]   (macd_cross: NIFTY ATM (9:35 open, round 100) CE/PE, buy the first 1m MACD 12/26/9 cross from 9:35, one trade a day, per broker: margin <₹3L all on ATM, ₹3–5L ₹3L ATM + rest 1-strike ITM, >₹5L half ATM/half ITM capped at ₹8L total, +2% net of charges → LIMIT sell once reached; intraday; held contract → next expiry)
   serene live stbt            [--slack] [--check] [--only nifty|sensex]   (1DTE ATM straddles, STBT: NIFTY 13:00 W&T −5 / SENSEX 11:00 W&T −10, SL 40% trail 20/10, re-entry at cost; 1 lot each on Zerodha NRML)
   serene live cloudmom        [--slack] [--check] [--names GOLDM,SILVERM] [--channel C0CGPBDNDB5]   (CloudMomentum aggressive: 1h, long+short, 3/5 vote, swing break, 3×ATR SL order; 1 lot each on Zerodha NRML)
-  serene paper macdmae        [--date D] [--slack] [--channel C0CGXMPGRL7]   (NIFTY ATM CE/PE from the day's ticks: first 1m MACD 12/26/9 buy cross from 10:00, max loss before a +2% target; saves ticks/bars to data/macdmae)
+  serene paper macdmae        [--date D] [--slack] [--channel C0CGXMPGRL7]   (the day's macd_cross order: its contract and cross from data/live, max loss in its ticks before a +2% target; saves ticks/bars to data/macdmae)
   serene research cloudmom    [--data ~/INSIGHTS/fyers/mcx] [--from 2026-01-01] [--to DATE] [--slip-ticks 1]   (replay; matches backtest101's bt-futures run)
   serene live mcx             [--slack] [--check] [--strategies goldm_hmasma_10m,silverm_hmasma_10m] [--min-days 20] [--channel C0CH2BZU202]   (10m HMA34/SMA89 cross, one lot each on Zerodha NRML, from the next cross)
   serene prod paper, serene prod live

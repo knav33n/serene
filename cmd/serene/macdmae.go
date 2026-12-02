@@ -26,14 +26,14 @@ import (
 // we would have had if we had bought at that crossover with a 2% profit
 // target. Send this to slack C0CGXMPGRL7").
 //
-// Rules (my reading): the day's NIFTY ATM CE and PE are the recorder's (09:15
-// open rounded to 100, nearest expiry). Ticks become 1-minute bars by exchange
-// time, close = the minute's last LTP; MACD 12/26/9 on those closes. The
-// crossover is the first bar starting at or after 10:00 whose MACD line closes
-// above its signal line after being at or below it on the bar before (a buy
-// signal: we buy the option). Entry = that bar's close at its end. From the
-// entry, each tick: the target is hit at LTP ≥ entry × 1.02; the max loss is
-// the lowest LTP before that (or before 15:30 if the target never comes).
+// Rules (my reading): ticks become 1-minute bars by exchange time, close =
+// the minute's last LTP; MACD 12/26/9 on those closes (saved with the bars).
+// From 2026-12-02 the report follows the order live macd placed (see
+// macdMAEDay): its contract (the 9:35 ATM), its crossing bar and that bar's
+// close as the entry. From the entry, each tick: the target is hit at LTP ≥
+// entry × 1.02; the max loss is the lowest LTP before that (or before 15:30
+// if the target never comes). macdMAE, the report's own first cross from
+// 10:00, is the rule it used before.
 const (
 	macdFast, macdSlow, macdSig = 12, 26, 9
 	macdFrom                    = 10 * 60
@@ -81,7 +81,7 @@ func runMACDMAE(ctx context.Context, args []string) error {
 	useSlack := fs.Bool("slack", false, "post the report to --channel")
 	channelS := fs.String("channel", "C0CGXMPGRL7", "Slack channel for the report")
 	ticksDir := fs.String("ticks", "data/ticks", "the recorder's tick files")
-	paperDir := fs.String("paper", "data/paper", "the recorder's day files (the day's contracts)")
+	liveDir := fs.String("live-dir", "data/live", "live macd's day files (the order's contract and cross)")
 	outDir := fs.String("out", "data/macdmae", "where the day's ATM ticks, 1m bars and results are saved")
 	report := fs.String("report", "reports/macd_mae.csv", "one row per contract per day")
 	if err := fs.Parse(args); err != nil {
@@ -114,7 +114,7 @@ func runMACDMAE(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	text, rs, err := macdMAEDay(d, *ticksDir, *paperDir, *outDir)
+	text, rs, err := macdMAEDay(d, *ticksDir, *liveDir, *outDir)
 	if err != nil {
 		text = fmt.Sprintf("NIFTY ATM MACD %s: no report: %v", d, err)
 	}
@@ -132,46 +132,116 @@ func runMACDMAE(ctx context.Context, args []string) error {
 	return err
 }
 
-// macdMAEDay saves d's NIFTY ATM CE/PE ticks under outDir/<d>, runs the test
-// and returns the Slack text.
-func macdMAEDay(d market.Date, ticksDir, paperDir, outDir string) (string, []maeResult, error) {
+// macdMAEDay reports on the order macd_cross placed on d (user, 2026-12-02:
+// "nifty post market macd message should match the same time and strike as
+// the order that was placed"): the contract, crossing bar and signal price
+// come from live macd's day file, not from a cross of its own. Each contract
+// bought (the ATM, and the ITM when the margin was split) is reported from
+// its brokers' average fill at the first fill's time; its ticks are saved
+// under outDir/<d>.
+func macdMAEDay(d market.Date, ticksDir, liveDir, outDir string) (string, []maeResult, error) {
 	x := tickIndices[0] // NIFTY
-	var st tickDayState
-	ok, err := readJSONFile(tickDayPath(paperDir, x, d), &st)
+	var st macdLiveState
+	path := filepath.Join(liveDir, "macd-"+d.String()+".json")
+	ok, err := readJSONFile(path, &st)
 	if err != nil {
 		return "", nil, err
 	}
 	if !ok {
-		return "", nil, fmt.Errorf("no recorded contracts for %s (%s)", d, tickDayPath(paperDir, x, d))
+		return fmt.Sprintf("*NIFTY ATM MACD(12,26,9) 1m — %s*: %s placed no order today (no %s).", d, macdName, path), nil, nil
 	}
-	var rs []maeResult
-	for _, right := range []market.Right{"CE", "PE"} {
-		var leg *tickLeg
-		for i, l := range st.Legs {
-			if l.Right == right && (l.Strike == st.Strike || l.Strike == 0) {
-				leg = &st.Legs[i]
+	var leg *macdLiveLeg
+	for i := range st.Legs {
+		if st.Legs[i].Phase == mlSignal {
+			leg = &st.Legs[i]
+		}
+	}
+	if leg == nil {
+		var why []string
+		for _, l := range st.Legs {
+			why = append(why, fmt.Sprintf("%s %s", l.Symbol, firstNonEmpty(l.Note, l.Phase)))
+		}
+		return fmt.Sprintf("*NIFTY ATM MACD(12,26,9) 1m — %s* (strike %.0f): %s placed no order today: %s.", d, st.Strike, macdName, strings.Join(why, "; ")), nil, nil
+	}
+	// One result per contract bought, at its brokers' quantity-weighted fill
+	// from the first fill's time; with no fills, the signal contract at the
+	// crossing bar's close.
+	type buy struct {
+		name   string
+		qty    int64
+		cost   float64
+		at     time.Time
+		expiry market.Date
+		lot    int64
+	}
+	var buys []*buy
+	for _, t := range leg.Trades {
+		if t.Qty <= 0 || t.Buy <= 0 || t.Name == "" {
+			continue
+		}
+		var by *buy
+		for _, v := range buys {
+			if v.name == t.Name {
+				by = v
 			}
 		}
-		if leg == nil {
-			return "", nil, fmt.Errorf("no ATM %s in the day file", right)
+		if by == nil {
+			by = &buy{name: t.Name, at: t.BuyAt, lot: t.Lot}
+			buys = append(buys, by)
 		}
-		src := tickPath(ticksDir, d, string(x.Exchange)+":"+leg.Symbol)
+		by.qty += t.Qty
+		by.cost += float64(t.Qty) * t.Buy
+		if !t.BuyAt.IsZero() && (by.at.IsZero() || t.BuyAt.Before(by.at)) {
+			by.at = t.BuyAt
+		}
+	}
+	if len(buys) == 0 {
+		buys = []*buy{{name: leg.Symbol, qty: 1, cost: leg.CrossClose, at: leg.Cross.Add(time.Minute), lot: st.Lot}}
+	}
+	var rs []maeResult
+	var missing []string
+	for _, by := range buys {
+		src := tickPath(ticksDir, d, string(x.Exchange)+":"+by.name)
 		dst := filepath.Join(outDir, d.String(), filepath.Base(src))
 		if err := copyFile(src, dst); err != nil {
-			return "", nil, fmt.Errorf("save %s ticks: %w", leg.Symbol, err)
+			missing = append(missing, by.name)
+			continue
 		}
 		ticks, err := readMAETicks(dst, d)
 		if err != nil {
-			return "", nil, fmt.Errorf("%s: %w", leg.Symbol, err)
+			missing = append(missing, by.name)
+			continue
 		}
-		r := macdMAE(ticks)
-		r.Symbol, r.Right, r.Lot = leg.Symbol, right, st.Lot
-		if err := writeMAEBars(filepath.Join(outDir, d.String(), leg.Symbol+"_1m.csv"), r.Bars); err != nil {
+		r := maeResult{Ticks: len(ticks), Bars: maeBars(ticks)}
+		r.Cross, r.CrossBar, r.Entry, r.EntryAt = true, leg.Cross, by.cost/float64(by.qty), by.at
+		r.MACD, r.Signal = leg.MACD, leg.Signal
+		r.walk(ticks)
+		r.Symbol, r.Right, r.Lot = by.name, leg.Right, by.lot
+		if r.Lot <= 0 {
+			r.Lot = st.Lot
+		}
+		if err := writeMAEBars(filepath.Join(outDir, d.String(), by.name+"_1m.csv"), r.Bars); err != nil {
 			return "", nil, err
 		}
 		rs = append(rs, r)
 	}
-	return maeText(d, st, rs), rs, nil
+	if len(rs) == 0 {
+		return "", nil, fmt.Errorf("no recorded ticks for %s (the recorder keeps the 09:15 ATM ±100 only)", strings.Join(missing, ", "))
+	}
+	text := maeText(d, st, *leg, rs)
+	if len(missing) > 0 {
+		text += "\n    no recorded ticks for " + strings.Join(missing, ", ") + " (the recorder keeps the 09:15 ATM ±100 only)"
+	}
+	return text, rs, nil
+}
+
+func firstNonEmpty(s ...string) string {
+	for _, v := range s {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func copyFile(src, dst string) error {
@@ -251,50 +321,13 @@ func readMAETicks(path string, d market.Date) ([]maeTick, error) {
 // macdMAE builds 1m bars, finds the first MACD buy cross from 10:00 and walks
 // the ticks after it.
 func macdMAE(ticks []maeTick) maeResult {
-	r := maeResult{Ticks: len(ticks)}
-	for _, tk := range ticks {
-		m := tk.t.Truncate(time.Minute)
-		if n := len(r.Bars); n > 0 && r.Bars[n-1].t.Equal(m) {
-			b := &r.Bars[n-1]
-			b.h, b.l, b.c = math.Max(b.h, tk.ltp), math.Min(b.l, tk.ltp), tk.ltp
-			continue
-		}
-		r.Bars = append(r.Bars, maeBar{t: m, o: tk.ltp, h: tk.ltp, l: tk.ltp, c: tk.ltp})
-	}
-	closes := make([]float64, len(r.Bars))
-	for i, b := range r.Bars {
-		closes[i] = b.c
-	}
-	fast, slow := emaF(closes, macdFast), emaF(closes, macdSlow)
-	line := make([]float64, len(closes))
-	for i := range closes {
-		line[i] = fast[i] - slow[i]
-	}
-	// The signal line starts once the MACD line has macdSig values.
-	sig := make([]float64, len(closes))
-	first := -1
-	for i, v := range line {
-		if !math.IsNaN(v) {
-			first = i
-			break
-		}
-	}
-	for i := range sig {
-		sig[i] = math.NaN()
-	}
-	if first >= 0 {
-		s := emaF(line[first:], macdSig)
-		copy(sig[first:], s)
-	}
-	for i := range r.Bars {
-		r.Bars[i].macd, r.Bars[i].signal, r.Bars[i].hist = line[i], sig[i], line[i]-sig[i]
-	}
+	r := maeResult{Ticks: len(ticks), Bars: maeBars(ticks)}
 	cross := -1
 	for i := 1; i < len(r.Bars); i++ {
-		if minuteOfDay(r.Bars[i].t) < macdFrom || math.IsNaN(sig[i-1]) {
+		if minuteOfDay(r.Bars[i].t) < macdFrom || math.IsNaN(r.Bars[i-1].signal) {
 			continue
 		}
-		if line[i] > sig[i] && line[i-1] <= sig[i-1] {
+		if r.Bars[i].macd > r.Bars[i].signal && r.Bars[i-1].macd <= r.Bars[i-1].signal {
 			cross = i
 			break
 		}
@@ -304,7 +337,53 @@ func macdMAE(ticks []maeTick) maeResult {
 	}
 	b := r.Bars[cross]
 	r.Cross, r.CrossBar, r.Entry, r.EntryAt = true, b.t, b.c, b.t.Add(time.Minute)
-	r.MACD, r.Signal = line[cross], sig[cross]
+	r.MACD, r.Signal = b.macd, b.signal
+	r.walk(ticks)
+	return r
+}
+
+// maeBars is the ticks' 1m bars with MACD 12/26/9 on their closes (the
+// day's own bars, no warm-up).
+func maeBars(ticks []maeTick) []maeBar {
+	var bars []maeBar
+	for _, tk := range ticks {
+		m := tk.t.Truncate(time.Minute)
+		if n := len(bars); n > 0 && bars[n-1].t.Equal(m) {
+			b := &bars[n-1]
+			b.h, b.l, b.c = math.Max(b.h, tk.ltp), math.Min(b.l, tk.ltp), tk.ltp
+			continue
+		}
+		bars = append(bars, maeBar{t: m, o: tk.ltp, h: tk.ltp, l: tk.ltp, c: tk.ltp})
+	}
+	closes := make([]float64, len(bars))
+	for i, b := range bars {
+		closes[i] = b.c
+	}
+	fast, slow := emaF(closes, macdFast), emaF(closes, macdSlow)
+	line := make([]float64, len(closes))
+	for i := range closes {
+		line[i] = fast[i] - slow[i]
+	}
+	// The signal line starts once the MACD line has macdSig values.
+	sig := make([]float64, len(closes))
+	for i := range sig {
+		sig[i] = math.NaN()
+	}
+	for i, v := range line {
+		if !math.IsNaN(v) {
+			copy(sig[i:], emaF(line[i:], macdSig))
+			break
+		}
+	}
+	for i := range bars {
+		bars[i].macd, bars[i].signal, bars[i].hist = line[i], sig[i], line[i]-sig[i]
+	}
+	return bars
+}
+
+// walk sets the target from r.Entry and follows the ticks from r.EntryAt to
+// the target or the session's end.
+func (r *maeResult) walk(ticks []maeTick) {
 	r.Target = r.Entry * (1 + macdTarget)
 	r.Low, r.LowAt, r.Last = r.Entry, r.EntryAt, r.Entry
 	for _, tk := range ticks {
@@ -320,7 +399,6 @@ func macdMAE(ticks []maeTick) maeResult {
 		}
 		r.Last = tk.ltp
 	}
-	return r
 }
 
 // emaF is the n-period EMA of v, seeded with the first n values' mean, NaN before.
@@ -341,17 +419,13 @@ func emaF(v []float64, n int) []float64 {
 	return out
 }
 
-func maeText(d market.Date, st tickDayState, rs []maeResult) string {
+func maeText(d market.Date, st macdLiveState, leg macdLiveLeg, rs []maeResult) string {
 	hm := func(t time.Time) string { return t.In(market.IST).Format("15:04:05") }
 	var b strings.Builder
-	fmt.Fprintf(&b, "*NIFTY ATM MACD(12,26,9) 1m — %s* (strike %.0f, expiry %s, lot %d)\n", d, st.Strike, st.Expiry, st.Lot)
-	b.WriteString("Buy at the first MACD cross above signal from 10:00 (bar close), target +2%. Max loss = lowest LTP from entry until the target.\n")
+	fmt.Fprintf(&b, "*NIFTY ATM MACD(12,26,9) 1m — %s* (%s ATM strike %.0f, expiry %s, lot %d)\n", d, macdStartLabel, st.Strike, st.Expiry, st.Lot)
+	fmt.Fprintf(&b, "The %s order: %s crossed on the %s bar; each contract bought at its average fill from its first fill, target +2%%. Max loss = lowest LTP from entry until the target.\n", macdName, leg.Symbol, leg.Cross.In(market.IST).Format("15:04"))
 	for _, r := range rs {
-		if !r.Cross {
-			fmt.Fprintf(&b, "• %s: no MACD buy cross after 10:00 (%d ticks)\n", r.Symbol, r.Ticks)
-			continue
-		}
-		fmt.Fprintf(&b, "• %s: cross %s bar → buy %.2f at %s, target %.2f\n", r.Symbol, r.CrossBar.In(market.IST).Format("15:04"), r.Entry, hm(r.EntryAt), r.Target)
+		fmt.Fprintf(&b, "• %s: bought %.2f at %s, target %.2f\n", r.Symbol, r.Entry, hm(r.EntryAt), r.Target)
 		lot := float64(r.Lot)
 		if r.Hit {
 			fmt.Fprintf(&b, "    target hit %s (%s after entry); max loss before it −%.2f pts (−%.2f%%) at %s = −₹%.0f/lot\n",
@@ -360,6 +434,13 @@ func maeText(d market.Date, st tickDayState, rs []maeResult) string {
 			fmt.Fprintf(&b, "    target NOT hit by 15:30 (last %.2f, %+.2f%%); max loss −%.2f pts (−%.2f%%) at %s = −₹%.0f/lot\n",
 				r.Last, (r.Last/r.Entry-1)*100, r.maePts(), r.maePct(), hm(r.LowAt), r.maePts()*lot)
 		}
+	}
+	for _, t := range leg.Trades {
+		if t.Qty == 0 || t.Buy == 0 {
+			fmt.Fprintf(&b, "    %s: no fill (%s)\n", brokerTitle(t.Broker), firstNonEmpty(t.Note, t.Phase))
+			continue
+		}
+		fmt.Fprintf(&b, "    %s %s %s: bought %d @ %.2f at %s\n", brokerTitle(t.Broker), firstNonEmpty(t.Kind, "ATM"), t.Name, t.Qty, t.Buy, hm(t.BuyAt))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
