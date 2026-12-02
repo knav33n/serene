@@ -96,7 +96,7 @@ func stratPageData(ctx context.Context, kc func(context.Context) (*kite.Client, 
 	switch name {
 	case "macd":
 		p.Title = "MACD Cross"
-		p.About = "NIFTY ATM CE/PE (" + macdStartLabel + " open, round 100): buy the first 1m MACD(12,26,9) cross from " + macdStartLabel + ", one trade a day, with ₹3L (or the whole margin if less) on Zerodha, Upstox and Fyers; LIMIT sell at +2% net of charges once the LTP reaches it, else the intraday square-off."
+		p.About = "NIFTY ATM CE/PE (" + macdStartLabel + " open, round 100): buy the first 1m MACD(12,26,9) cross from " + macdStartLabel + ", one trade a day, on Zerodha, Upstox and Fyers, sized on each broker's margin: under ₹3L all of it on the ATM, ₹3L–₹5L ₹3L on the ATM and the rest one strike in the money, above ₹5L half ATM and half ITM, at most ₹8L in all; LIMIT sell at +2% net of charges once the LTP reaches it, else the intraday square-off."
 		want, err = stratMACD(p, liveDir, filepath.Join(reportsDir, "live_macd.csv"), now)
 	case "stbt":
 		p.Title = "STBT"

@@ -33,9 +33,10 @@ import (
 // already holds a contract (any product: stbt's straddle, a manual trade),
 // that broker buys the same strike and right in the next expiry instead.
 // ₹3L per broker, or the broker's whole available margin when it has less
-// (user); when the margin is above ₹5L, the whole margin goes in, half on the
-// ATM and half on the contract one strike (100) in the money (user,
-// 2026-12-01; the signal is still the ATM chart's). Target +2% on
+// (user); above ₹3L up to ₹5L, ₹3L on the ATM and the rest on the contract
+// one strike (100) in the money; above ₹5L, the whole margin up to ₹8L, half
+// on the ATM and half on the ITM (user, 2026-12-01/02; the signal is still
+// the ATM chart's). Target +2% on
 // each broker's average fill net of charges (user, 2026-12-01), watched on
 // Kite's websocket; only once the LTP reaches it does a LIMIT sell at the
 // target price go in (user, 2026-12-01: a market sell filled 1.2 under the
@@ -74,7 +75,8 @@ const (
 	macdSellRetry     = 15 * time.Second
 	macdSellPoll      = 2 * time.Second // how often a resting target sell is read
 	macdMarginPad     = 1.03            // sizing on the whole margin leaves this much room: a market buy blocks above the LTP (2026-12-01: Fyers ₹168 and Zerodha ₹1,087 short at 1.01)
-	macdSplitAbove    = 500000.0        // ₹ margin above which it's split ATM + ITM
+	macdSplitAbove    = 500000.0        // ₹ margin above which it's split half ATM, half ITM
+	macdMaxSpend      = 800000.0        // ₹ most a broker puts in a day (user, 2026-12-02)
 	macdITMSteps      = 1               // ITM strike: this many strike steps in the money
 )
 
@@ -582,8 +584,8 @@ func (r *macdRun) pickATM() (bool, error) {
 	for _, b := range r.brokers {
 		names = append(names, brokerTitle(b))
 	}
-	r.post(fmt.Sprintf(":compass: *%s* %s: NIFTY %s open %.2f → ATM *%.0f*, expiry %s (next %s), lot %d. Watching %s and %s for the first 1m MACD(12,26,9) buy cross; ₹%.0f per trade on each of %s (or its whole margin if less), target +2%% net of charges, intraday.",
-		macdName, r.day, macdStartLabel, st.Open, st.Strike, st.Expiry, st.Next, st.Lot, st.Legs[0].Symbol, st.Legs[1].Symbol, r.capital, strings.Join(names, ", ")))
+	r.post(fmt.Sprintf(":compass: *%s* %s: NIFTY %s open %.2f → ATM *%.0f*, expiry %s (next %s), lot %d. Watching %s and %s for the first 1m MACD(12,26,9) buy cross; on each of %s: margin under ₹%.0f all on the ATM, up to ₹%.0f ₹%.0f ATM + the rest 1 strike ITM, above that half each, ₹%.0f at most; target +2%% net of charges, intraday.",
+		macdName, r.day, macdStartLabel, st.Open, st.Strike, st.Expiry, st.Next, st.Lot, st.Legs[0].Symbol, st.Legs[1].Symbol, strings.Join(names, ", "), r.capital, macdSplitAbove, r.capital, macdMaxSpend))
 	return true, nil
 }
 
@@ -833,14 +835,19 @@ func macdHeld(ctx context.Context, b manual.Broker) (map[string]int64, map[strin
 	return all, intra, nil
 }
 
-// macdBudgets is the ₹ for each contract a broker with funds buys: ₹capital
-// on the ATM, or the whole margin when it has less; above macdSplitAbove the
-// whole margin, half on the ATM and half on the ITM. pad: the budget is
-// margin, so the market order needs room to fill a little above the LTP.
+// macdBudgets is the ₹ for each contract a broker with funds buys: the whole
+// margin on the ATM when it is under ₹capital; ₹capital exactly on the ATM;
+// up to macdSplitAbove, ₹capital on the ATM and the rest on the ITM; above
+// it, the whole margin capped at macdMaxSpend, half on each. pad: any split
+// or whole-margin buy is sized 3% above the LTP so the market order has room
+// to fill above it.
 func macdBudgets(capital, funds float64) (atm, itm float64, pad bool) {
 	switch {
 	case funds > macdSplitAbove:
-		return funds / 2, funds / 2, true
+		total := min(funds, macdMaxSpend)
+		return total / 2, total / 2, true // the buffer stays on even under the cap (user, 2026-12-02)
+	case funds > capital:
+		return capital, funds - capital, true
 	case funds < capital:
 		return funds, 0, true
 	}
@@ -975,7 +982,7 @@ func (r *macdRun) placeBroker(l *macdLiveLeg, name string, ltps map[string]float
 		}
 		switch {
 		case itmB > 0:
-			t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" half of the whole margin ₹%.0f", funds))
+			t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" ₹%.0f of the margin ₹%.0f (ATM ₹%.0f + ITM ₹%.0f)", atmB+itmB, funds, atmB, itmB))
 		case pad:
 			t.Note = strings.TrimSpace(t.Note + fmt.Sprintf(" sized on the whole margin ₹%.0f", funds))
 		}
