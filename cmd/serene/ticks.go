@@ -20,7 +20,8 @@ import (
 // this to figure out SL"; kept when hma_crossover was deleted, 2026-11-27):
 // a long-running service that, on NSE trading days from 09:14 to 15:31,
 // streams Kite's full-mode ticks into data/ticks/<day>/<EXCHANGE>_<SYMBOL>.csv
-// of the nearest-expiry ATM and ±100 CE/PE of NIFTY and SENSEX (tickDay:
+// of the nearest-expiry ATM and ±100 CE/PE of NIFTY, SENSEX and BANKNIFTY
+// (BANKNIFTY from 2026-12-02; tickDay:
 // strikes from the 09:15 open, so recorded from about 09:16, no guessing
 // before the open, user 2026-11-27), plus the NIFTY 50 index and NIFTY's
 // nearest unexpired future from when it connects, 09:14. An index row has
