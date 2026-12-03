@@ -110,7 +110,7 @@ func fixture(t *testing.T, days int) (*data.Store, Spec) {
 func TestEndToEndOnSyntheticData(t *testing.T) {
 	ctx := context.Background()
 	store, spec := fixture(t, 20)
-	for _, name := range []string{"short_straddle", "breakout"} {
+	for _, name := range []string{"short_straddle"} {
 		t.Run(name, func(t *testing.T) {
 			s := spec
 			s.Strategy = name

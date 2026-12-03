@@ -32,7 +32,6 @@ import (
 	"serene/internal/risk"
 	"serene/internal/sim"
 	"serene/internal/slack"
-	"serene/internal/strategies"
 	"serene/internal/strategy"
 	"serene/internal/synth"
 	"serene/internal/upstox"
@@ -55,11 +54,6 @@ const usage = `serene researches and trades Indian index options.
 
   serene research fetch       [--underlying NIFTY] [--from DATE] [--to DATE] [--band-pct 5] [--data DIR]
   serene research coverage    [--underlying NIFTY] [--data DIR]
-  serene research swings      --date DATE [--underlying NIFTY] [--strike 0] [--expiry DATE] [--k 2] [--min-pullback 10] [--ema 21] [--vwap=true] [--exit-k 1] [--verbose]
-  serene research stops       [--from 2024-12-27] [--to 2026-04-30] [--flat 15:15] [--data DIR] (same entry flags as swings)
-  serene research grid        [--from DATE] [--to DATE] [--split 2025-09-01] [--out reports/grid.csv]
-  serene research emacross    [--from DATE] [--to DATE] [--split 2025-09-01] [--slip-bps 30] [--step 50] [--out reports/emacross.csv] [--trades FILE]
-  serene research eventvol    [--from DATE] [--to DATE] [--split 2025-09-01] [--slip-bps 30] [--step 50] [--out reports/eventvol.csv] [--trades FILE]
   serene research mcxcloud    [--names A,B] [--n 5] [--exit swing30|vote30|cloud30|ha30|2R] [--nine-k 1] [--table NAME] [--grid] [--trades FILE]
   serene research mcxema      [--name GOLDM] [--from DATE] [--to DATE] [--split DATE] [--slip-ticks 1]
   serene research mcxemagap   [--name GOLDM] [--from DATE] [--to DATE] [--split DATE]   (EMA crosses with a minimum gap)
@@ -72,9 +66,6 @@ const usage = `serene researches and trades Indian index options.
   serene research mcxemafwd   [--to DATE] [--judge] [--replay]   (frozen GOLDM 15m 13/34, sessions from 2026-11-11)
   serene research silvermfwd  [--strategy silverm_ema_15m|silverm_hma_1h] [--to DATE] [--judge] [--replay]   (frozen GOLDM rules on SILVERM, sessions from 2026-11-12)
   serene research mcxdow      [--names A,B] [--from DATE] [--to DATE] [--frame 1h] [--lookback 720h] [--multiple 2.5] [--slip-ticks 1] [--trades FILE]
-  serene research hmaretest   [--from DATE] [--to DATE] [--unseal] [--slip-bps 30] [--step 100] [--trades FILE] [--tf 10] [--warm 4] [--immediate] [--grid]
-  serene research pdbreak     [--from DATE] [--to DATE] [--split 2025-09-01] [--offset-pct 1] [--slip-bps 30] [--trades FILE]
-  serene research pdlswing    [--from DATE] [--to DATE] [--split 2025-09-01] [--draws 200] [--slip-bps 30] [--trades FILE]   (PDL-break put swing, 3-day hold)
   serene research dayfeatures [--from DATE] [--to DATE] [--data DIR] [--market DIR] [--out reports/dayfeatures.csv]
   serene research stockdiv    [--from 2005-01-01] [--to 2022-12-31] [--top 200] [--cost-pct 0.24] [--slip-bps 10] [--data DIR]
 
@@ -108,14 +99,11 @@ const usage = `serene researches and trades Indian index options.
   serene slack delete         --channel NAME [--yes]   (delete the app's own messages and thread replies in a channel; counts only without --yes)
 
 Not built yet:
-  serene forward signals      [--fetch] [--slack] [--strategies goldm_ema_15m,goldm_hma_1h,silverm_ema_15m,silverm_hma_1h,ema_cross_first]   (new forward-test entries/exits, no P&L)
+  serene forward signals      [--fetch] [--slack] [--strategies goldm_ema_15m,goldm_hma_1h,silverm_ema_15m,silverm_hma_1h]   (new forward-test entries/exits, no P&L)
   serene forward buttons-test [--strategy goldm_hma_1h] [--side buy] [--channel ID]   (post a test futures button; click them against serene manual --slack --slack-dry-run)
   serene paper ticks          [--dir data/ticks] [--paper data/paper]   (long-running: Kite full-mode ticks of the ATM and ±100 NIFTY, SENSEX and BANKNIFTY CE/PE, the NIFTY 50 index and NIFTY's nearest future, 09:14–15:31 on trading days, into data/ticks)
-  serene paper depth          [--slack] [--until 2027-01-01] [--replay D] [--probe 30s] [--upstox-mode full_d30|full]   (long-running: NIFTY ATM CE/PE depth from Fyers TBT (50 levels) and Upstox, 09:14–15:31 on trading days, recorded to data/depth; OBI and OFI paper trades per feed, one summary a day at 15:20 to SLACK_OBI_CHANNEL / SLACK_OFI_CHANNEL)
-  serene live macd            [--slack] [--check] [--replay D] [--channel C0CMXPP7EKG] [--capital 300000] [--brokers zerodha,upstox,fyers]   (macd_cross: NIFTY ATM (9:35 open, round 100) CE/PE, buy the first 1m MACD 12/26/9 cross from 9:35, one trade a day, per broker: margin <₹3L all on ATM, ₹3–5L ₹3L ATM + rest 1-strike ITM, >₹5L half ATM/half ITM capped at ₹8L total, +2% net of charges → LIMIT sell once reached; intraday; held contract → next expiry)
   serene live stbt            [--slack] [--check] [--only nifty|sensex]   (1DTE ATM straddles, STBT: NIFTY 13:00 W&T −5 / SENSEX 11:00 W&T −10, SL 40% trail 20/10, re-entry at cost; 1 lot each on Zerodha NRML)
   serene live cloudmom        [--slack] [--check] [--names GOLDM,SILVERM] [--channel C0CGPBDNDB5]   (CloudMomentum aggressive: 1h, long+short, 3/5 vote, swing break, 3×ATR SL order; 1 lot each on Zerodha NRML)
-  serene paper macdmae        [--date D] [--slack] [--channel C0CGXMPGRL7]   (the day's macd_cross order: its contract and cross from data/live, max loss in its ticks before a +2% target; saves ticks/bars to data/macdmae)
   serene research cloudmom    [--data ~/INSIGHTS/fyers/mcx] [--from 2026-01-01] [--to DATE] [--slip-ticks 1]   (replay; matches backtest101's bt-futures run)
   serene live mcx             [--slack] [--check] [--strategies goldm_hmasma_10m,silverm_hmasma_10m] [--min-days 20] [--channel C0CH2BZU202]   (10m HMA34/SMA89 cross, one lot each on Zerodha NRML, from the next cross)
   serene prod paper, serene prod live
@@ -203,22 +191,8 @@ func run(ctx context.Context, args []string) error {
 		return runFetch(ctx, rest)
 	case "research coverage":
 		return runCoverage(ctx, rest)
-	case "research swings":
-		return runSwings(ctx, rest)
-	case "research stops":
-		return runStops(ctx, rest)
-	case "research grid":
-		return runGrid(ctx, rest)
 	case "research stockdiv":
 		return runStockDiv(ctx, rest)
-	case "research emacross":
-		return runEMACross(ctx, rest)
-	case "research pdbreak":
-		return runPDBreak(ctx, rest)
-	case "research hmaretest":
-		return runHMARetestBacktest(ctx, rest)
-	case "research pdlswing":
-		return runPDLSwing(ctx, rest)
 	case "research cloudmom":
 		return runResearchCloudMom(ctx, rest)
 	case "research mcxcloud":
@@ -247,8 +221,6 @@ func run(ctx context.Context, args []string) error {
 		return runMCXEMAExit(ctx, rest)
 	case "research mcxdow":
 		return runMCXDow(ctx, rest)
-	case "research eventvol":
-		return runEventVol(ctx, rest)
 	case "research dayfeatures":
 		return runDayFeatures(ctx, rest)
 	case "market fetch":
@@ -287,16 +259,10 @@ func run(ctx context.Context, args []string) error {
 		return runSlackDelete(ctx, rest)
 	case "paper ticks":
 		return runTicks(ctx, rest)
-	case "paper depth":
-		return runDepth(ctx, rest)
 	case "live stbt":
 		return runLiveSTBT(ctx, rest)
-	case "live macd":
-		return runLiveMACD(ctx, rest)
 	case "live cloudmom":
 		return runLiveCloudMom(ctx, rest)
-	case "paper macdmae":
-		return runMACDMAE(ctx, rest)
 	case "live mcx":
 		return runLiveMCX(ctx, rest)
 	case "prod paper", "prod live":
@@ -1394,9 +1360,6 @@ func runResearch(ctx context.Context, action, path, holdoutPath string, unseal b
 	c, spec, err := loadConfig(path)
 	if err != nil {
 		return err
-	}
-	if note, ok := strategies.Rejected[spec.Strategy]; ok {
-		fmt.Fprintf(os.Stderr, "REJECTED: %s %s\n", spec.Strategy, note)
 	}
 	holdouts, err := analytics.LoadHoldouts(holdoutPath)
 	if err != nil {

@@ -113,13 +113,16 @@ from before the day.
 
 ## Rejected strategies
 
-A strategy that fails its test keeps its code and configs and gets a write-up in
-`docs/strategies/rejected/`. Add it to `strategies.Rejected` so research runs
-warn, and leave its trial ledger entries alone, since they are what later trial
-counts are measured against. Delete the code only when it gets in the way, in a
-commit that points to the write-up.
+A strategy that fails its test gets a write-up in `docs/strategies/rejected/`;
+leave its trial ledger entries alone, since they are what later trial counts
+are measured against.
 
-- `lower_high_break`: failed its holdout on 2026-11-08.
+On 2026-12-03 every option-buying strategy was removed, live, paper and
+backtest (macd_cross, the OBI/OFI depth test, lower_high_break,
+rsi_divergence, ema_cross_first, pd_break_trail, breakout, pdl_swing,
+hma_retest, eventvol and the other buy-side research commands). Their write-ups
+in `docs/strategies/` stay as the record; the code is in git history before
+that commit.
 
 ## Step 6: Paper
 

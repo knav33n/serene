@@ -21,7 +21,7 @@ import (
 )
 
 // Hearth's strategy pages (POST /api/strategy {"name": …}): one page per live
-// strategy — macd_cross, the STBT straddles and CloudMomentum — with what it
+// strategy — the STBT straddles and CloudMomentum — with what it
 // is doing now from its state files, its open positions marked at Kite's
 // last price, and every closed trade from its report.
 
@@ -85,7 +85,7 @@ type stratPage struct {
 	At      string            `json:"at"`
 }
 
-var stratPageNames = []string{"macd", "stbt", "cloudmom"}
+var stratPageNames = []string{"stbt", "cloudmom"}
 
 func stratPageData(ctx context.Context, kc func(context.Context) (*kite.Client, error), name, liveDir, reportsDir string) (*stratPage, error) {
 	now := time.Now().In(market.IST)
@@ -94,10 +94,6 @@ func stratPageData(ctx context.Context, kc func(context.Context) (*kite.Client, 
 	var want []string
 	var err error
 	switch name {
-	case "macd":
-		p.Title = "MACD Cross"
-		p.About = "NIFTY ATM CE/PE (" + macdStartLabel + " open, round 100): buy the first 1m MACD(12,26,9) cross from " + macdStartLabel + ", one trade a day, on Zerodha, Upstox and Fyers, sized on each broker's margin: under ₹3L all of it on the ATM, ₹3L–₹5L ₹3L on the ATM and the rest one strike in the money, above ₹5L half ATM and half ITM, at most ₹8L in all; LIMIT sell at +2% net of charges once the LTP reaches it, else the intraday square-off."
-		want, err = stratMACD(p, liveDir, filepath.Join(reportsDir, "live_macd.csv"), now)
 	case "stbt":
 		p.Title = "STBT"
 		p.About = "NIFTY and SENSEX 1DTE ATM straddles sold the day before expiry, 1 lot NRML on Zerodha, with per-leg stops; held to the expiry-day exit."
@@ -200,69 +196,6 @@ func readCSVMaps(path string) ([]map[string]string, error) {
 func num(s string) float64 {
 	v, _ := strconv.ParseFloat(strings.TrimSpace(s), 64)
 	return v
-}
-
-func stratMACD(p *stratPage, liveDir, report string, now time.Time) ([]string, error) {
-	rows, err := readCSVMaps(report)
-	for _, r := range rows {
-		broker := r["broker"]
-		if broker == "" {
-			broker = "zerodha" // before Upstox and Fyers
-		}
-		priced := r["charges_priced"] != "false"
-		qty, _ := strconv.ParseInt(r["qty"], 10, 64)
-		p.Trades = append(p.Trades, stratPageTrade{Day: r["day"], By: brokerTitle(broker), Contract: r["trade_symbol"], Side: "long",
-			Qty: qty, Unit: "qty", Entry: num(r["buy"]), EntryAt: r["buy_at"], Exit: num(r["sell"]), ExitAt: r["sell_at"],
-			Why: map[string]string{"target": "+2% target", "squareoff": "square-off", "outside": "closed by hand"}[r["exit"]] +
-				" · cross " + r["cross_bar"], Gross: num(r["gross"]), Charges: num(r["charges"]), Priced: priced, Net: num(r["net"])})
-	}
-	var st macdLiveState
-	ok, serr := readJSONFile(filepath.Join(liveDir, "macd-"+market.DateOf(now).String()+".json"), &st)
-	if serr != nil {
-		return nil, errors.Join(err, serr)
-	}
-	if !ok || st.Strike == 0 {
-		s := "waits for NIFTY's " + macdStartLabel + " bar"
-		if !market.NSETradingDay(market.DateOf(now)) {
-			s = "not a trading day"
-		} else if minuteOfDay(now) >= macdLiveEnd {
-			s = "no state today"
-		}
-		p.Status = append(p.Status, stratPageStatus{Label: "today", Status: s})
-		return nil, err
-	}
-	p.Status = append(p.Status, stratPageStatus{Label: "today", Status: fmt.Sprintf("NIFTY %s open %.2f → ATM %.0f, expiry %s", macdStartLabel, st.Open, st.Strike, st.Expiry)})
-	var want []string
-	for _, l := range st.Legs {
-		s := map[string]string{mlWatch: "watching for the first MACD buy cross", mlNone: "no trade: " + l.Note, mlMissed: "missed: " + l.Note}[l.Phase]
-		if l.Phase == mlSignal {
-			var parts []string
-			for _, t := range l.Trades {
-				x := strings.TrimSpace(brokerTitle(t.Broker)+" "+t.Kind+" "+t.Name) + " " + t.Phase
-				switch t.Phase {
-				case mtOpen, mtSelling:
-					x += fmt.Sprintf(" %d @ ₹%.2f, target ₹%.2f", t.Qty, t.Buy, t.Target)
-				case mtDone:
-					x += fmt.Sprintf(" ₹%.2f→₹%.2f (%s)", t.Buy, t.Sell, t.Exit)
-				case mtSkipped, mtFailed:
-					x += ": " + t.Note
-				}
-				parts = append(parts, x)
-			}
-			s = fmt.Sprintf("crossed on the %s bar (close ₹%.2f) · %s", hhmm(l.Cross), l.CrossClose, strings.Join(parts, " · "))
-		}
-		p.Status = append(p.Status, stratPageStatus{Label: l.Symbol, Status: s})
-		for _, t := range l.Trades {
-			if t.Phase != mtOpen && t.Phase != mtSelling {
-				continue
-			}
-			k := macdExchange + ":" + t.Name
-			want = append(want, k)
-			p.Open = append(p.Open, stratPageOpen{By: brokerTitle(t.Broker), Contract: t.Name, Side: "long", Qty: t.Qty, Unit: "qty",
-				Entry: t.Buy, EntryAt: t.BuyAt.In(market.IST).Format("15:04:05"), Note: k})
-		}
-	}
-	return want, err
 }
 
 // stratCostsFile is the charges schedule, relative to the app directory.

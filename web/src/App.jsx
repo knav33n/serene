@@ -8,7 +8,7 @@ import { Logo, Message, Say, Spin, api } from "./ui.jsx";
 import { ThemeSwitch } from "./theme.jsx";
 
 // The live strategies' pages, by hash
-const PAGES = { macd: "MACD Cross", stbt: "STBT", cloudmom: "Cloud Momentum" };
+const PAGES = { stbt: "STBT", cloudmom: "Cloud Momentum" };
 const tabOf = () => { const h = location.hash.slice(1); return h in PAGES ? h : "nifty"; };
 
 export default function App() {
@@ -17,7 +17,7 @@ export default function App() {
   const [man, setMan] = useState({ data: null, asking: false });
   // null until the server says; then whether it's gated and whether this browser is in
   const [session, setSession] = useState(null);
-  // #macd, #stbt and #cloudmom are the live strategies' pages; anything else the NIFTY desk
+  // #stbt and #cloudmom are the live strategies' pages; anything else the NIFTY desk
   const [tab, setTab] = useState(tabOf);
   const [strat, setStrat] = useState({ name: null, data: null, asking: false });
   useEffect(() => {

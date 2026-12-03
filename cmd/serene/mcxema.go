@@ -17,6 +17,9 @@ import (
 	"serene/internal/strategy"
 )
 
+// emaPairs are the crossovers tried, fast/slow.
+var emaPairs = [][2]int{{3, 8}, {5, 13}, {5, 20}, {8, 21}, {9, 21}, {12, 26}, {13, 34}, {20, 50}}
+
 // runMCXEMA ranks EMA crossovers on one MCX commodity: on its active
 // contract's minute bars, and on the continuous daily series.
 func runMCXEMA(ctx context.Context, args []string) error {

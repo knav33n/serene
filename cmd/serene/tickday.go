@@ -29,7 +29,6 @@ type tickIndex struct {
 // tickIndices: the contracts hma_crossover watched (deleted 2026-11-27),
 // still recorded at the user's request, plus BANKNIFTY (user, 2026-12-02:
 // its nearest expiry, ATM and ±100, from the 09:15 open, like the others).
-// NIFTY stays first: macdmae reads tickIndices[0].
 var tickIndices = []tickIndex{
 	{Name: "NIFTY", Token: niftyIndexToken, Exchange: market.NFO, Step: 100},
 	{Name: "SENSEX", Token: 265, Exchange: market.BFO, Step: 100},

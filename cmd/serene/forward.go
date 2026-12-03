@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"serene/internal/analytics"
 	"serene/internal/auth"
 	"serene/internal/cost"
 	"serene/internal/data"
@@ -60,10 +59,9 @@ func runForwardSignals(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("forward signals", flag.ContinueOnError)
 	useSlack := fs.Bool("slack", false, "post new signals to SLACK_TRADES_CHANNEL, SILVERM ones to SLACK_SILVERM_CHANNEL if set")
 	fetch := fs.Bool("fetch", false, "fetch the MCX strategies' minute bars from Kite first")
-	only := fs.String("strategies", "goldm_ema_15m", "comma-separated: goldm_ema_15m, goldm_hma_1h, silverm_ema_15m, silverm_hma_1h, goldm_hmasma_10m, silverm_hmasma_10m, ema_cross_first")
+	only := fs.String("strategies", "goldm_ema_15m", "comma-separated: goldm_ema_15m, goldm_hma_1h, silverm_ema_15m, silverm_hma_1h, goldm_hmasma_10m, silverm_hmasma_10m")
 	sentPath := fs.String("sent", "data/forward_sent.json", "signals already posted")
 	alertPath := fs.String("alert", "data/forward_alert.json", "whether a failure has been posted")
-	niftyCfg := fs.String("nifty-config", "configs/ema_cross_first_forward.yaml", "ema_cross_first forward config")
 	mcxDir := fs.String("mcx-data", "data/mcx", "MCX data directory")
 	mcxCosts := fs.String("mcx-costs", "configs/costs_mcx.yaml", "MCX charges schedule")
 	if err := fs.Parse(args); err != nil {
@@ -90,7 +88,7 @@ func runForwardSignals(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	err := forwardSignals(ctx, client, route, *fetch, strings.Split(*only, ","), *sentPath, *niftyCfg, *mcxDir, *mcxCosts)
+	err := forwardSignals(ctx, client, route, *fetch, strings.Split(*only, ","), *sentPath, *mcxDir, *mcxCosts)
 	alertOnce(ctx, client, channel, *alertPath, "serene forward signals", err)
 	return err
 }
@@ -138,7 +136,7 @@ func fileExists(path string) bool {
 // route is the Slack channel for a strategy's signals. Failure alerts go to
 // SLACK_ALERT_CHANNEL, or SLACK_TRADES_CHANNEL without it.
 func forwardSignals(ctx context.Context, client *slack.Client, route func(strategy string) string, fetch bool, only []string,
-	sentPath, niftyCfg, mcxDir, mcxCosts string) error {
+	sentPath, mcxDir, mcxCosts string) error {
 	var all []fwdSignal
 	if fetch {
 		var names []string
@@ -155,12 +153,6 @@ func forwardSignals(ctx context.Context, client *slack.Client, route func(strate
 	}
 	for _, name := range only {
 		switch strings.TrimSpace(name) {
-		case "ema_cross_first":
-			s, err := emaCrossFirstSignals(ctx, niftyCfg)
-			if err != nil {
-				return fmt.Errorf("ema_cross_first: %w", err)
-			}
-			all = append(all, s...)
 		case "goldm_ema_15m", "goldm_hma_1h", "silverm_ema_15m", "silverm_hma_1h", "goldm_hmasma_10m", "silverm_hmasma_10m":
 			s, err := mcxSignals(ctx, mcxDir, mcxCosts, strings.TrimSpace(name))
 			if err != nil {
@@ -308,50 +300,6 @@ func fetchMCX(ctx context.Context, dir string, names []string) error {
 	cfg := mcx.Config{Dir: dir, Names: names, Minute: true,
 		Lookback: 500 * 24 * time.Hour, Log: func(string, ...any) {}}
 	return mcx.Run(ctx, cfg, store, kc, lots)
-}
-
-// emaCrossFirstSignals replays ema_cross_first from its forward start to the
-// last NIFTY day fetched and returns its fills. Nothing goes to the trial
-// ledger: this reads orders, not results.
-func emaCrossFirstSignals(ctx context.Context, path string) ([]fwdSignal, error) {
-	c, spec, err := loadConfig(path)
-	if err != nil {
-		return nil, err
-	}
-	store, err := data.Open(c.DataDir)
-	if err != nil {
-		return nil, err
-	}
-	defer store.Close()
-	days, err := store.Days(spec.Underlying, spec.From, spec.To)
-	if err != nil {
-		return nil, err
-	}
-	if len(days) == 0 {
-		return nil, nil
-	}
-	spec.To = days[len(days)-1]
-	if spec.Closes, err = settlementCloses(ctx, c, spec); err != nil {
-		return nil, err
-	}
-	o, err := analytics.Run(ctx, store, spec)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]fwdSignal, 0, len(o.Result.Fills))
-	for _, f := range o.Result.Fills {
-		in := f.Instrument
-		name := in.Underlying
-		if in.Kind == market.KindOption {
-			name = fmt.Sprintf("%s %s %s (exp %s)", in.Underlying, in.Strike, in.Right, in.Expiry)
-		}
-		note := ""
-		if f.Kind == market.Settled {
-			note = "settled at expiry"
-		}
-		out = append(out, fwdSignal{Strategy: spec.Strategy, Time: f.Time, Side: f.Side, Instrument: name, Price: f.Price, Note: note})
-	}
-	return out, nil
 }
 
 // mcxSignals replays a frozen MCX strategy (goldm_ema_15m, goldm_hma_1h,
