@@ -1,6 +1,6 @@
 // A live strategy's page (POST /api/strategy {name}): totals, what it is doing now, its open
 // positions marked at Kite's last price, and every closed trade from its report.
-import { rupees } from "./Manual.jsx";
+import { rupees } from "./ui.jsx";
 
 const px = v => v == null || v === 0 ? "–" : Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 const tone = v => v == null || v === 0 ? "" : v > 0 ? "up" : "down";

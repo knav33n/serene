@@ -49,3 +49,5 @@ export function Logo({ size = 32 }) {
     <path d="M16 19.2c0 0 2.4 1.9 2.4 3.9a2.4 2.4 0 0 1-4.8 0c0-2 2.4-3.9 2.4-3.9z" fill="color-mix(in srgb, var(--accent) 45%, var(--panel))" />
   </svg>;
 }
+
+export const rupees = v => v == null ? "–" : (v < 0 ? "−₹" : "₹") + Math.abs(Math.round(v)).toLocaleString("en-IN");
