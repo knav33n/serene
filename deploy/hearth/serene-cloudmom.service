@@ -1,5 +1,5 @@
 [Unit]
-Description=serene cloudmom: CloudMomentum (aggressive) on GOLDM + SILVERM, one lot each live on Zerodha
+Description=serene cloudmom: CloudMomentum (aggressive) on GOLDM + SILVERM, one lot each, paper (no Zerodha orders)
 Wants=network-online.target
 After=network-online.target postgresql.service
 

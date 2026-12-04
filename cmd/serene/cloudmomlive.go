@@ -26,7 +26,9 @@ import (
 var cmTagCodes = map[string]string{"GOLDM": "cg", "SILVERM": "cs"}
 
 // runLiveCloudMom trades CloudMomentum (aggressive) with one lot per
-// commodity on Zerodha (NRML). It runs each minute through the MCX session.
+// commodity: on paper by default (orders fill in a live.PaperBook against
+// Kite prices, data/live/cloudmom-<NAME>-paper.json), on Zerodha NRML with
+// --live. Paper posts the same messages, marked PAPER. It runs each minute through the MCX session.
 // At each hourly close it rebuilds the 60m chart from Kite minute bars and
 // decides: enter on a fresh signal when flat; when holding, exit on a
 // close-based rule or move the trailing stop, a resting SL order. The last
@@ -40,13 +42,17 @@ func runLiveCloudMom(ctx context.Context, args []string) error {
 	channelS := fs.String("channel", "C0CGPBDNDB5", "Slack channel for CloudMomentum")
 	costsFile := fs.String("costs", "configs/costs_mcx.yaml", "charges schedule")
 	liveDir := fs.String("live-dir", "data/live", "live state")
-	report := fs.String("report", "reports/live_cloudmom.csv", "closed live trades")
+	report := fs.String("report", "", "closed trades (default reports/paper_cloudmom.csv, reports/live_cloudmom.csv with --live)")
+	liveFlag := fs.Bool("live", false, "place real orders on Zerodha instead of paper trading")
 	lookback := fs.Int("lookback", 30, "calendar days of Kite minute bars the chart is built from")
 	buffer := fs.Float64("buffer", 0.003, "how far through the last price an entry/exit LIMIT is priced")
 	stopBuf := fs.Float64("stop-buffer", 0.01, "how far beyond its trigger the stop's limit is priced")
 	check := fs.Bool("check", false, "show each commodity's chart decision, state and position; place nothing")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *report == "" {
+		*report = map[bool]string{true: "reports/live_cloudmom.csv", false: "reports/paper_cloudmom.csv"}[*liveFlag]
 	}
 	var client *slack.Client
 	var channel string
@@ -87,10 +93,10 @@ func runLiveCloudMom(ctx context.Context, args []string) error {
 			return fmt.Errorf("CloudMomentum trades only %s", strings.Join(cmNames, ", "))
 		}
 		r := &cmRun{ctx: ctx, kc: kc, ins: ins, costs: costs, client: client, channel: channel, name: name, now: now,
-			liveDir: *liveDir, report: *report, lookback: *lookback, buffer: *buffer, stopBuf: *stopBuf, check: *check}
+			liveDir: *liveDir, report: *report, lookback: *lookback, buffer: *buffer, stopBuf: *stopBuf, check: *check, live: *liveFlag}
 		err := r.step()
 		if !*check {
-			alertOnce(ctx, client, channel, filepath.Join(*liveDir, "cloudmom-"+name+"_alert.json"), "serene live cloudmom "+name+" on zerodha", err)
+			alertOnce(ctx, client, channel, filepath.Join(*liveDir, "cloudmom-"+name+"_alert.json"), "serene live cloudmom "+name+" "+r.account(), err)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
@@ -169,11 +175,27 @@ type cmRun struct {
 	buffer   float64
 	stopBuf  float64
 	check    bool
+	live     bool // real orders on Zerodha; otherwise paper
 
 	futs  []kite.Instrument // nearest expiry first
 	syms  map[string]string // key → Kite symbol
 	byKey map[string]kite.Instrument
 	evs   []live.MCXEvent
+}
+
+func (r *cmRun) account() string {
+	if r.live {
+		return "on Zerodha"
+	}
+	return "on paper"
+}
+
+// fillLabel marks a fill in Slack; %s is the strategy.
+func (r *cmRun) fillLabel() string {
+	if r.live {
+		return "*LIVE %s* Zerodha"
+	}
+	return "*PAPER %s*"
 }
 
 func futKey(name string, exp market.Date) string {
@@ -229,7 +251,20 @@ func (r *cmRun) step() (rerr error) {
 		return fmt.Errorf("no %s future with %d+ days to expiry", name, mcx.CloudMomAggressive.MinDTE)
 	}
 
-	b := &live.Zerodha{C: r.kc, Symbols: r.syms, Exchange: "MCX", Product: "NRML"}
+	var b live.Broker = &live.Zerodha{C: r.kc, Symbols: r.syms, Exchange: "MCX", Product: "NRML"}
+	paperPath := filepath.Join(r.liveDir, "cloudmom-"+name+"-paper.json")
+	var book live.PaperBook
+	if !r.live {
+		if _, err := readJSONFile(paperPath, &book); err != nil {
+			return err
+		}
+		tokens := map[string]int64{}
+		for _, f := range r.futs {
+			tokens[f.Symbol] = f.Token
+		}
+		b = &live.PaperMCX{Symbols: r.syms, P: &live.Paper{Book: &book, Prices: newKitePaperPrices(r.kc, "MCX", tokens),
+			Close: mcxClose, Open: func(d market.Date) time.Time { return d.At(9, 0) }}}
+	}
 	if r.check {
 		return r.show(&st, b, sigKey)
 	}
@@ -272,6 +307,11 @@ func (r *cmRun) step() (rerr error) {
 	defer func() {
 		if err := writeJSONFile(path, st); err != nil {
 			rerr = errors.Join(rerr, err)
+		}
+		if !r.live {
+			if err := writeJSONFile(paperPath, book); err != nil {
+				rerr = errors.Join(rerr, err)
+			}
 		}
 		r.post(strat, spec, &st)
 	}()
@@ -465,8 +505,8 @@ func (r *cmRun) decide(st *live.CMState, sigKey string, cl, start time.Time) err
 		if d < 0 {
 			st.Reason = "breakdown"
 		}
-		r.note(":bell: *%s signal: %s* %s · %s candle closed ₹%.0f, %s ₹%.0f · trend %s · first stop ₹%.0f (3×ATR %.0f) · %s 1 lot on Zerodha now",
-			strat, strings.ToUpper(sideWord(side)), r.syms[k], start.Format("15:04"), sig.Ch.C[j], word, swing, readingsText(sig, j), lvl, 3*sig.ATR[j], side)
+		r.note(":bell: *%s signal: %s* %s · %s candle closed ₹%.0f, %s ₹%.0f · trend %s · first stop ₹%.0f (3×ATR %.0f) · %s 1 lot %s now",
+			strat, strings.ToUpper(sideWord(side)), r.syms[k], start.Format("15:04"), sig.Ch.C[j], word, swing, readingsText(sig, j), lvl, 3*sig.ATR[j], side, r.account())
 		return nil
 	}
 	f := mcx.Analyse(cs.Chain(key), p)
@@ -516,7 +556,7 @@ func (r *cmRun) post(strat string, spec mcx.Spec, st *live.CMState) {
 	for _, e := range r.evs {
 		text := e.Text
 		if f := e.Fill; f != nil {
-			text = mcxFillText(strat, r.syms[f.Key], spec, r.costs, f, r.report)
+			text = mcxFillText(strat, r.syms[f.Key], spec, r.costs, f, r.report, r.fillLabel())
 			if f.Close {
 				text += " · " + st.Reason
 			}
@@ -535,7 +575,7 @@ func (r *cmRun) post(strat string, spec mcx.Spec, st *live.CMState) {
 
 // show is --check: the chart's view of the last closed candle, the state and
 // the Zerodha position. Nothing is placed or saved.
-func (r *cmRun) show(st *live.CMState, b *live.Zerodha, sigKey string) error {
+func (r *cmRun) show(st *live.CMState, b live.Broker, sigKey string) error {
 	p := mcx.CloudMomAggressive
 	cl := r.now
 	from := market.DateOf(r.now.In(market.IST)).AddDays(-r.lookback)
@@ -558,7 +598,7 @@ func (r *cmRun) show(st *live.CMState, b *live.Zerodha, sigKey string) error {
 	if st.Key != "" {
 		inst, _ := market.ParseKey(st.Key)
 		pos, perr := b.Position(r.ctx, inst)
-		fmt.Printf("  Zerodha NRML %s: %d lot(s) %v\n", r.syms[st.Key], pos, perr)
+		fmt.Printf("  %s NRML %s: %d lot(s) %v\n", b.Name(), r.syms[st.Key], pos, perr)
 	}
 	return nil
 }

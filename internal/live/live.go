@@ -1,4 +1,5 @@
-// Package live trades with real orders, one broker account at a time: the
+// Package live trades with real orders, one broker account at a time, or on
+// paper against a PaperBook (paper.go): the
 // STBT straddles (stbt.go), CloudMomentum (cloudmom.go) and the MCX futures
 // cross (mcx.go). This file holds the broker interface they share.
 package live

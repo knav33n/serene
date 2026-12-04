@@ -218,7 +218,7 @@ func liveMCXOne(ctx context.Context, client *slack.Client, channel string, kc *k
 	for _, e := range evs {
 		text := e.Text
 		if f := e.Fill; f != nil {
-			text = mcxFillText(strat, syms[f.Key], spec, costs, f, report)
+			text = mcxFillText(strat, syms[f.Key], spec, costs, f, report, "*LIVE %s* Zerodha")
 		} else if strings.Contains(text, "halted") {
 			postAlert(ctx, client, channel, text)
 		}
@@ -247,12 +247,14 @@ func sideWord(s market.Side) string {
 
 // mcxFillText is a fill's Slack line; a close carries its P&L after charges
 // and is added to the report.
-func mcxFillText(strat, sym string, spec mcx.Spec, costs *cost.Schedule, f *live.MCXFill, report string) string {
+// mcxFillText is a fill's Slack text; account is how the trade is marked,
+// "LIVE … Zerodha" or "PAPER".
+func mcxFillText(strat, sym string, spec mcx.Spec, costs *cost.Schedule, f *live.MCXFill, report, account string) string {
 	icon := ":large_green_circle:"
 	if f.Side == market.Sell {
 		icon = ":red_circle:"
 	}
-	t := fmt.Sprintf("%s *LIVE %s* Zerodha %s %d lot %s @ ₹%s · %s · %s", icon, strat, f.Side, f.Qty, sym, f.Price,
+	t := fmt.Sprintf("%s %s %s %d lot %s @ ₹%s · %s · %s", icon, strings.Replace(account, "%s", strat, 1), f.Side, f.Qty, sym, f.Price,
 		f.Time.In(market.IST).Format("2006-01-02 15:04"), f.Why)
 	if !f.Close {
 		return t

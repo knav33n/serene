@@ -20,22 +20,29 @@ import (
 )
 
 // runLiveSTBT trades the two 1DTE STBT straddle cells (nifty_stbt_1dte,
-// sensex_stbt_1dte) with one lot each on Zerodha, NRML. It runs every minute
+// sensex_stbt_1dte) with one lot each: on paper by default (orders fill in a
+// live.PaperBook against Kite prices, kept in the state file), on Zerodha
+// NRML with --live. Paper posts the same messages, marked PAPER. It runs every minute
 // 09:15–15:59 IST; each run is one pass per cell (repeated every few seconds
 // while an order is being chased). Everything goes to SLACK_STBT_CHANNEL.
 // State is data/live/stbt-<index>.json; closed straddles go to
-// reports/live_stbt.csv.
+// reports/paper_stbt.csv (reports/live_stbt.csv with --live).
 func runLiveSTBT(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("live stbt", flag.ContinueOnError)
 	useSlack := fs.Bool("slack", false, "post everything to SLACK_STBT_CHANNEL")
 	check := fs.Bool("check", false, "show state, the next entry and today's pick with margin; place nothing")
 	only := fs.String("only", "", "nifty or sensex")
+	liveFlag := fs.Bool("live", false, "place real orders on Zerodha instead of paper trading")
 	liveDir := fs.String("live-dir", "data/live", "live state")
-	report := fs.String("report", "reports/live_stbt.csv", "closed live straddles")
+	report := fs.String("report", "", "closed straddles (default reports/paper_stbt.csv, reports/live_stbt.csv with --live)")
 	costsFile := fs.String("costs", "configs/costs.yaml", "charges schedule")
 	runFor := fs.Duration("for", 50*time.Second, "keep chasing working orders for at most this long")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	stbtLive = *liveFlag
+	if *report == "" {
+		*report = map[bool]string{true: "reports/live_stbt.csv", false: "reports/paper_stbt.csv"}[*liveFlag]
 	}
 	var client *slack.Client
 	var channel string
@@ -85,6 +92,39 @@ func stbtAlertOnce(ctx context.Context, client *slack.Client, channel, path, wha
 type stbtState struct {
 	live.STBTState
 	MarkDay string // the day the 15:41 holding mark was posted
+	// Paper is the paper account's orders and positions (paper mode).
+	Paper *live.PaperBook `json:",omitempty"`
+}
+
+// stbtLive: real orders on Zerodha (--live); otherwise paper.
+var stbtLive bool
+
+func stbtMode() string {
+	if stbtLive {
+		return "LIVE"
+	}
+	return "PAPER"
+}
+
+// stbtPaper is the paper account for st, filled against Kite prices.
+func stbtPaper(kc *kite.Client, r live.STBTRules, st *stbtState) (*live.Paper, *kitePaperPrices) {
+	if st.Paper == nil {
+		st.Paper = &live.PaperBook{}
+	}
+	pr := newKitePaperPrices(kc, r.Exchange, map[string]int64{})
+	return &live.Paper{Book: st.Paper, Prices: pr, Close: market.NSESession.Close, Open: market.NSESession.Open}, pr
+}
+
+// stbtTokens gives the paper prices each leg's instrument token.
+func stbtTokens(pr *kitePaperPrices, legs []live.STBTLeg) {
+	if pr == nil {
+		return
+	}
+	for _, l := range legs {
+		if l.Token != 0 {
+			pr.tokens[l.Symbol] = l.Token
+		}
+	}
 }
 
 // stbtKite is the Zerodha account and market data for the engine.
@@ -247,7 +287,7 @@ func stbtPick(ctx context.Context, kc *kite.Client, r live.STBTRules, ch *stbtCh
 		return nil, err
 	}
 	p.Margin, p.Funds = need, have
-	if need*1.10 > have {
+	if stbtLive && need*1.10 > have {
 		p.Skip = fmt.Sprintf("margin ₹%.0f (+10%% spare) is more than the ₹%.0f available", need, have)
 	}
 	return p, nil
@@ -279,6 +319,11 @@ func liveSTBT(ctx context.Context, client *slack.Client, channel string, r live.
 		return err
 	}
 	k := &stbtKite{kc: kc, exch: r.Exchange}
+	var b live.STBTBroker = k
+	var pr *kitePaperPrices
+	if !stbtLive {
+		b, pr = stbtPaper(kc, r, &st)
+	}
 	var pick *live.STBTPick
 	if !st.Active && (inEntry || check) {
 		ch, err := loadSTBTChain(ctx, kc, r)
@@ -310,9 +355,10 @@ func liveSTBT(ctx context.Context, client *slack.Client, channel string, r live.
 	if check {
 		fmt.Printf("  state: active %v entry %s expiry %s halted %q done %v\n", st.Active, st.EntryDay, st.Expiry, st.Halted, st.Done)
 		for _, l := range st.Legs {
-			held, _ := k.Position(ctx, l.Symbol)
-			fmt.Printf("  %s %s state %s entry %.2f stop %.2f trig %.2f reused %d order %s/%s (%s) · Zerodha NRML %d\n",
-				l.Symbol, l.Right, l.State, l.Entry, l.Stop, l.Trig, l.ReUsed, l.Order, l.OrderTag, l.Kind, held)
+			stbtTokens(pr, st.Legs)
+			held, _ := b.Position(ctx, l.Symbol)
+			fmt.Printf("  %s %s state %s entry %.2f stop %.2f trig %.2f reused %d order %s/%s (%s) · %s NRML %d\n",
+				l.Symbol, l.Right, l.State, l.Entry, l.Stop, l.Trig, l.ReUsed, l.Order, l.OrderTag, l.Kind, map[bool]string{true: "Zerodha", false: "paper"}[stbtLive], held)
 		}
 		return nil
 	}
@@ -320,7 +366,11 @@ func liveSTBT(ctx context.Context, client *slack.Client, channel string, r live.
 	deadline := now.Add(runFor)
 	cfg := live.DefaultSTBTConfig
 	for {
-		evs, err := live.StepSTBT(ctx, k, k, &st.STBTState, r, cfg, time.Now(), pick)
+		stbtTokens(pr, st.Legs)
+		if pick != nil {
+			stbtTokens(pr, pick.Legs)
+		}
+		evs, err := live.StepSTBT(ctx, b, k, &st.STBTState, r, cfg, time.Now(), pick)
 		pick = nil
 		if werr := writeJSONFile(path, st); werr != nil {
 			return errors.Join(err, werr)
@@ -353,8 +403,8 @@ func hmMin(s string) int {
 }
 
 func stbtTitle(r live.STBTRules) string {
-	return fmt.Sprintf("*LIVE %s* (%s 1DTE ATM straddle, entry %s → exit %s next day, W&T %g%%, SL %g%%, trail %g/%g, %d re-entr%s)",
-		r.Name, r.Index, r.Entry, r.Exit, r.Wait, r.SL, r.TrailX, r.TrailY, r.Reentry, map[bool]string{true: "y", false: "ies"}[r.Reentry == 1])
+	return fmt.Sprintf("*%s %s* (%s 1DTE ATM straddle, entry %s → exit %s next day, W&T %g%%, SL %g%%, trail %g/%g, %d re-entr%s)",
+		stbtMode(), r.Name, r.Index, r.Entry, r.Exit, r.Wait, r.SL, r.TrailX, r.TrailY, r.Reentry, map[bool]string{true: "y", false: "ies"}[r.Reentry == 1])
 }
 
 func stbtMark(ctx context.Context, client *slack.Client, channel string, r live.STBTRules, k *stbtKite, st *live.STBTState) {
@@ -407,8 +457,12 @@ func stbtReport(ctx context.Context, client *slack.Client, channel string, r liv
 	case "exit":
 		post(ctx, client, channel, fmt.Sprintf(":leftwards_arrow_with_hook: %s %sexit: %s", r.Name, leg, e.Text))
 	case "halt":
-		post(ctx, client, channel, fmt.Sprintf(":rotating_light: *%s HALTED* %s%s\nNothing more is placed until data/live/stbt-%s.json is fixed by hand; check Zerodha now.",
-			r.Name, leg, e.Text, strings.ToLower(r.Index)))
+		check := "check Zerodha now."
+		if !stbtLive {
+			check = "paper only: nothing is at Zerodha."
+		}
+		post(ctx, client, channel, fmt.Sprintf(":rotating_light: *%s %s HALTED* %s%s\nNothing more is placed until data/live/stbt-%s.json is fixed by hand; %s",
+			stbtMode(), r.Name, leg, e.Text, strings.ToLower(r.Index), check))
 	case "closed":
 		stbtClosed(ctx, client, channel, r, st, costs, report)
 	default:
@@ -435,10 +489,10 @@ func stbtClosed(ctx context.Context, client *slack.Client, channel string, r liv
 	}
 	net := gross - charges
 	if trades == 0 {
-		post(ctx, client, channel, fmt.Sprintf(":checkered_flag: *LIVE %s* %s expiry: nothing sold (no W&T trigger hit)", r.Name, st.Expiry))
+		post(ctx, client, channel, fmt.Sprintf(":checkered_flag: *%s %s* %s expiry: nothing sold (no W&T trigger hit)", stbtMode(), r.Name, st.Expiry))
 	} else {
-		post(ctx, client, channel, fmt.Sprintf(":checkered_flag: *LIVE %s* closed the %s expiry straddle: %s · gross ₹%s, charges ₹%s, *net ₹%s*",
-			r.Name, st.Expiry, strings.Join(parts, ", "), gross, charges, net))
+		post(ctx, client, channel, fmt.Sprintf(":checkered_flag: *%s %s* closed the %s expiry straddle: %s · gross ₹%s, charges ₹%s, *net ₹%s*",
+			stbtMode(), r.Name, st.Expiry, strings.Join(parts, ", "), gross, charges, net))
 	}
 	row := []string{r.Name, st.EntryDay.String(), st.Expiry.String(), fmt.Sprint(st.Lot), fmt.Sprintf("%.2f", st.Spot),
 		strings.Join(parts, " | "), gross.String(), charges.String(), net.String()}

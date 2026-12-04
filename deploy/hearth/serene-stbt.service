@@ -1,5 +1,5 @@
 [Unit]
-Description=serene stbt: NIFTY + SENSEX 1DTE ATM straddles carried overnight, one lot each live on Zerodha
+Description=serene stbt: NIFTY + SENSEX 1DTE ATM straddles carried overnight, one lot each, paper (no Zerodha orders)
 Wants=network-online.target
 After=network-online.target postgresql.service
 
