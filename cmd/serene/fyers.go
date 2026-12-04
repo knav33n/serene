@@ -268,6 +268,8 @@ func runFyers(ctx context.Context, sub string, args []string) error {
 		return runFyersAll(ctx, s, us)
 	case "sync":
 		return runFyersSync(ctx, s, *names)
+	case "vix":
+		return syncFyersVIX(ctx, s)
 	case "live":
 		unlock, err := lockFyersAll(s.cfg.Dir)
 		if err != nil {

@@ -32,6 +32,13 @@ func runFyersSync(ctx context.Context, s *fyersSession, names string) error {
 	if err := runFyersLots(ctx, s); err != nil {
 		return fmt.Errorf("lots: %w", err)
 	}
+	stamp("=== India VIX")
+	if err := syncFyersVIX(ctx, s); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		stamp("India VIX: %v", err) // waitForToken retries it after the next login
+	}
 	// MCX before the NSE backfill, which can take days, so MCX stays current.
 	if err := syncFyersMCXAll(ctx, s); err != nil {
 		if ctx.Err() != nil {
@@ -72,7 +79,7 @@ func lockFyersAll(dir string) (func(), error) {
 	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
 }
 
-// fyersFetchRunning reports a running `serene fyers all|sync`, found in /proc
+// fyersFetchRunning reports a running `serene fyers all|sync|watch`, found in /proc
 // so that runs from binaries older than the lock count too.
 func fyersFetchRunning() (int, bool) {
 	procs, _ := filepath.Glob("/proc/[0-9]*/cmdline")
@@ -84,7 +91,7 @@ func fyersFetchRunning() (int, bool) {
 		}
 		args := bytes.Split(bytes.TrimRight(b, "\x00"), []byte{0})
 		for i := 0; i+1 < len(args); i++ {
-			if string(args[i]) == "fyers" && (string(args[i+1]) == "all" || string(args[i+1]) == "sync") &&
+			if string(args[i]) == "fyers" && (string(args[i+1]) == "all" || string(args[i+1]) == "sync" || string(args[i+1]) == "watch") &&
 				filepath.Base(string(args[0])) == "serene" {
 				var pid int
 				fmt.Sscan(filepath.Base(filepath.Dir(p)), &pid)
@@ -97,7 +104,8 @@ func fyersFetchRunning() (int, bool) {
 	return 0, false
 }
 
-// startFyersSync starts `serene fyers sync` in the background after a Fyers
+// startFyersSync starts `serene fyers watch` (which runs and restarts
+// `serene fyers sync`, reporting to Slack) in the background after a Fyers
 // login, logging to logs/fyers-all-<date>.log. A run already going isn't
 // doubled: it picks up the new token itself within five minutes.
 func startFyersSync(report func(auth.Delivery)) error {
@@ -125,7 +133,7 @@ func startFyersSync(report func(auth.Delivery)) error {
 		return fail(err)
 	}
 	defer log.Close()
-	cmd := exec.Command(exe, "fyers", "sync")
+	cmd := exec.Command(exe, "fyers", "watch")
 	cmd.Stdout, cmd.Stderr = log, log
 	// Its own session, so stopping serene auth doesn't stop the download.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

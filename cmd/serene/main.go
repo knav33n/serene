@@ -82,9 +82,11 @@ const usage = `serene researches and trades Indian index options.
   serene fyers probe          [--underlying A,B] [--config configs/fyers.yaml]   (what history Fyers really serves; saves probe.parquet)
   serene fyers lots           (NSE/BSE F&O bhavcopies -> each expiry's lot, strikes and unadjusted price; universe.csv of every F&O stock since 2018)
   serene fyers all            [--underlying A,B]   (everything: spot, then expired options and futures, indices then stocks; runs for days, waits out the daily cap and token expiry)
-  serene fyers sync           [--underlying A,B]   (lots, then the MCX metals (mcx in the config: expired futures/options, then listed), then all: every missing spot day and expired option/future, then live; a Fyers login in serene auth starts it in the background)
+  serene fyers sync           [--underlying A,B]   (lots, India VIX, then the MCX metals (mcx in the config: expired futures/options, then listed), then all: every missing spot day and expired option/future, then live; a Fyers login in serene auth starts it in the background, under fyers watch)
+  serene fyers watch          [--every 5m]         (runs fyers sync to the end: restarts it on errors, keeps a SLACK_CHANNEL status message updated, posts when done; waits out a sync already running)
   serene fyers mcxlive        [--names GOLD,ZINC] [--max-days 120]   (listed MCX futures, and options in the strike band, 1m with OI, into ~/INSIGHTS/fyers/mcx)
   serene fyers live           [--underlying A,B] [--max-days 120]   (unexpired options in the strike band and futures, 1m with OI, through the last session; default the indices)
+  serene fyers vix                                 (India VIX daily and 1m from the last stored day through today into ~/INSIGHTS/vix; fyers sync runs it on start and after each login)
   serene fyers index          [--underlying A,B] [--from 2017-10-01]   (1m and daily spot bars into ~/INSIGHTS/fyers)
   serene fyers backfill       [--underlying A,B] [--from DATE] [--to DATE]   (expired options and futures, 1m with OI; resumable)
   serene fyers update         [--underlying A,B]   (daily: live lot sizes, new spot days, newly expired options)
@@ -255,7 +257,9 @@ func run(ctx context.Context, args []string) error {
 		return runFyersMCX(ctx, rest)
 	case "fyers mcxlive":
 		return runFyersMCXLive(ctx, rest)
-	case "fyers probe", "fyers index", "fyers backfill", "fyers update", "fyers lot", "fyers lots", "fyers all", "fyers sync", "fyers live":
+	case "fyers watch":
+		return runFyersWatch(ctx, rest)
+	case "fyers probe", "fyers index", "fyers backfill", "fyers update", "fyers lot", "fyers lots", "fyers all", "fyers sync", "fyers live", "fyers vix":
 		return runFyers(ctx, args[1], rest)
 	case "forward signals":
 		return runForwardSignals(ctx, rest)

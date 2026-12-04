@@ -180,6 +180,13 @@ func waitForToken(ctx context.Context, s *fyersSession) error {
 		if t.AccessToken.Reveal() != old {
 			s.client.Token = t.AccessToken
 			stamp("new Fyers token found; resuming")
+			// A long sync lives across logins, so each login refreshes VIX.
+			if err := syncFyersVIX(ctx, s); err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				stamp("India VIX: %v", err)
+			}
 			return nil
 		}
 	}

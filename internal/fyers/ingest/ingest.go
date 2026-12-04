@@ -299,6 +299,16 @@ func Backfill(ctx context.Context, cfg Config, store *data.Store, c *fyers.Clien
 	default:
 		expiries = ex.Options
 	}
+	if cal, ok, err := fobhav.Load(cfg.Dir, "NIFTY"); err != nil {
+		return err
+	} else if ok {
+		var dropped []market.Date
+		expiries, dropped = dropPhantomExpiries(expiries, cal.Closes)
+		ex.Futures, _ = dropPhantomExpiries(ex.Futures, cal.Closes)
+		for _, e := range dropped {
+			cfg.Log("%s %s: not a trading day and a real expiry precedes it; skipped as a re-dated duplicate", u.Name, e)
+		}
+	}
 	if err := store.PutExpiries(ctx, u.Name, data.ExpiryOption, expiries); err != nil {
 		return err
 	}
@@ -375,6 +385,50 @@ func Backfill(ctx context.Context, cfg Config, store *data.Store, c *fyers.Clien
 		cfg.Log("%s: %d expiries skipped for want of a lot size", u.Name, noLot)
 	}
 	return nil
+}
+
+// dropPhantomExpiries removes a month's last expiry when it falls on an
+// exchange holiday and another expiry was listed one to three days before it.
+// NSE moved the Bakri Id holiday to Thursday 2023-06-29, so June 2023's
+// expiry became Wednesday 06-28; Fyers lists both dates, and as monthly
+// tickers carry no day (NSE:ACC23JUN1700CE) the same contracts were fetched
+// twice under two expiry keys. Likewise 2023-03-30 and 2024-03-29. Weekly
+// tickers carry the day, so a re-dated weekly is a distinct contract and stays.
+// Calendar holds NIFTY's bhavcopy closes, keyed by trading day (NSE and BSE
+// share holidays); dates outside it are left alone.
+func dropPhantomExpiries(expiries []market.Date, calendar map[string]float64) (kept, dropped []market.Date) {
+	first, last := "", ""
+	for d := range calendar {
+		if first == "" || d < first {
+			first = d
+		}
+		if d > last {
+			last = d
+		}
+	}
+	listed := map[market.Date]bool{}
+	for _, e := range expiries {
+		listed[e] = true
+	}
+	lastOfMonth := func(e market.Date) bool {
+		for _, o := range expiries {
+			if o.Year == e.Year && o.Month == e.Month && e.Before(o) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, e := range expiries {
+		_, traded := calendar[e.String()]
+		inside := first < e.String() && e.String() < last
+		earlier := listed[e.AddDays(-1)] || listed[e.AddDays(-2)] || listed[e.AddDays(-3)]
+		if inside && !traded && earlier && lastOfMonth(e) {
+			dropped = append(dropped, e)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept, dropped
 }
 
 // bandCloses is the price series strikes are chosen around: for an index its

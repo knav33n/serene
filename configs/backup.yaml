@@ -6,4 +6,5 @@ pairs:
   - {from: data, to: MARKET_DATA} # equities, market, mcx (Kite), upstox, NSE, live/paper state
   - {from: ~/INSIGHTS/fyers, to: INSIGHTS/fyers}
   - {from: ~/INSIGHTS/etf, to: INSIGHTS/etf}
+  - {from: ~/INSIGHTS/vix, to: INSIGHTS/vix} # India VIX daily + 1m (serene fyers vix)
   - {from: ~/INSIGHTS/ticks, to: INSIGHTS/ticks} # Kite tick recordings of expired contracts, moved off hearth (serene ticks pull)

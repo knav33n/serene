@@ -212,3 +212,17 @@ func (c *Client) send(ctx context.Context, f File) (string, error) {
 	}
 	return ticket.ID, nil
 }
+
+// PostTS sends a message and returns its ts, for Update and Reply.
+func (c *Client) PostTS(ctx context.Context, channel, text string) (string, error) {
+	var out struct {
+		TS string `json:"ts"`
+	}
+	err := c.call(ctx, "chat.postMessage", map[string]string{"channel": channel, "text": text}, &out)
+	return out.TS, err
+}
+
+// Update replaces the text of the message ts.
+func (c *Client) Update(ctx context.Context, channel, ts, text string) error {
+	return c.call(ctx, "chat.update", map[string]string{"channel": channel, "ts": ts, "text": text}, nil)
+}

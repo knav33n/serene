@@ -121,7 +121,7 @@ func main() {
 	waitsF := flag.String("waits", "", "grid: leg waits, % fall from the entry-minute open before selling")
 	vixMaxsF := flag.String("vix-maxs", "", "grid: India VIX caps at entry, 0 = off")
 	slsF := flag.String("sls", "", "grid: per-cell stop %, overrides --sl")
-	vixDir := flag.String("vix-dir", "data/indices/minute/nse", "")
+	vixDir := flag.String("vix-dir", os.Getenv("HOME")+"/INSIGHTS/vix/minute", "India VIX 1m store (serene fyers vix)")
 	sidesF := flag.String("sides", "", "grid: both,ce,pe (empty = both, old cell names)")
 	mtmSL := flag.Float64("mtm-sl", 1, "sl-mode mtm: close all when MTM ≤ −this % of margin")
 	noDTE0 := flag.Bool("no-dte0", false, "skip expiry days")

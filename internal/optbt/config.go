@@ -118,7 +118,7 @@ func (c *Config) defaults() {
 		c.Events = "configs/events.csv"
 	}
 	if c.VIXDir == "" {
-		c.VIXDir = "data/indices/minute/nse"
+		c.VIXDir = os.Getenv("HOME") + "/INSIGHTS/vix/minute"
 	}
 }
 

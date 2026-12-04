@@ -311,3 +311,36 @@ func TestContractHistoryBrokenDay(t *testing.T) {
 		t.Errorf("%d requests to isolate one day", n)
 	}
 }
+
+func TestDropPhantomExpiries(t *testing.T) {
+	d := func(s string) market.Date {
+		x, err := market.ParseDate(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	// Trading days around the June 2023 Bakri Id and January 2024 holidays.
+	cal := map[string]float64{}
+	for _, s := range []string{"2023-06-01", "2023-06-27", "2023-06-28", "2023-06-30",
+		"2024-01-18", "2024-01-19", "2024-01-20", "2024-01-23", "2024-01-29", "2024-02-01"} {
+		cal[s] = 1
+	}
+	expiries := []market.Date{d("2023-06-28"), d("2023-06-29"), // month-end duplicate
+		d("2024-01-20"), d("2024-01-22"), d("2024-01-29"), // re-dated weekly: distinct tickers, kept
+	}
+	kept, dropped := dropPhantomExpiries(expiries, cal)
+	if len(dropped) != 1 || dropped[0] != d("2023-06-29") {
+		t.Fatalf("dropped %v, want only 2023-06-29", dropped)
+	}
+	if len(kept) != 4 {
+		t.Fatalf("kept %v", kept)
+	}
+	// A lone holiday expiry with no earlier listing, or one past the calendar, stays.
+	if _, dropped := dropPhantomExpiries([]market.Date{d("2023-06-29")}, cal); len(dropped) != 0 {
+		t.Fatalf("lone expiry dropped: %v", dropped)
+	}
+	if _, dropped := dropPhantomExpiries([]market.Date{d("2024-02-28"), d("2024-02-29")}, cal); len(dropped) != 0 {
+		t.Fatalf("expiry past the calendar dropped: %v", dropped)
+	}
+}
