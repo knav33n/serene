@@ -1,0 +1,13 @@
+[Unit]
+Description=serene ticks pull, 16:00 IST on weekdays
+
+[Timer]
+# The recorder stops at 15:31. NIFTY's options expire on Tuesday, SENSEX's on
+# Thursday, BANKNIFTY's on the last Tuesday of the month; holiday-moved expiries
+# follow hearth's day files, so a run on a day with nothing expired moves nothing.
+# Missed runs (machine off, AWS login expired) leave the files on hearth for the next.
+OnCalendar=Mon..Fri 16:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

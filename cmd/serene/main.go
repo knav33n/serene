@@ -96,6 +96,9 @@ const usage = `serene researches and trades Indian index options.
 
   serene backup               [--dry-run] [--config configs/backup.yaml]   (mirror data/ and ~/INSIGHTS onto the Seagate drive; run at end of day)
 
+  serene ticks pull           [--dest ~/INSIGHTS/ticks] [--dry-run]   (move hearth's tick files of expired contracts here, then delete them on hearth; a local timer runs it weekdays 16:00)
+  serene ticks expired        [--stage DIR [--delete SHA256]]   (on hearth: list, pack or delete the tick files whose contracts have expired)
+
   serene slack delete         --channel NAME [--yes]   (delete the app's own messages and thread replies in a channel; counts only without --yes)
 
 Not built yet:
@@ -260,6 +263,10 @@ func run(ctx context.Context, args []string) error {
 		return runSlackDelete(ctx, rest)
 	case "paper ticks":
 		return runTicks(ctx, rest)
+	case "ticks expired":
+		return runTicksExpired(ctx, rest)
+	case "ticks pull":
+		return runTicksPull(ctx, rest)
 	case "paper depth":
 		return runDepth(ctx, rest)
 	case "live stbt":

@@ -98,24 +98,31 @@ func pushHearth(ctx context.Context, t auth.Token) error {
 		quoted[i] = shellQuote(a)
 	}
 	script := "cd /home/serene/app && sudo -u serene ./serene auth put " + strings.Join(quoted, " ")
+	_, err = hearthRun(ctx, "serene auth put "+t.Broker, script, 80*time.Second)
+	return err
+}
+
+// hearthRun runs a shell script on hearth as root through Systems Manager,
+// like deploy/hearth/deploy.sh, waiting up to wait, and returns its output.
+func hearthRun(ctx context.Context, comment, script string, wait time.Duration) (string, error) {
 	instance, err := awsCLI(ctx, "ec2", "describe-instances", "--filters", "Name=tag:Name,Values=hearth",
 		"Name=instance-state-name,Values=running", "--query", "Reservations[].Instances[].InstanceId", "--output", "text")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !strings.HasPrefix(instance, "i-") || strings.ContainsAny(instance, " \t\n") {
-		return fmt.Errorf("hearth isn't running (found %q)", instance)
+		return "", fmt.Errorf("hearth isn't running (found %q)", instance)
 	}
-	params, _ := json.Marshal(map[string][]string{"commands": {script}})
+	params, _ := json.Marshal(map[string][]string{"commands": {script}, "executionTimeout": {fmt.Sprint(int(wait.Seconds()))}})
 	id, err := awsCLI(ctx, "ssm", "send-command", "--instance-ids", instance, "--document-name", "AWS-RunShellScript",
-		"--comment", "serene auth put "+t.Broker, "--parameters", string(params), "--query", "Command.CommandId", "--output", "text")
+		"--comment", comment, "--parameters", string(params), "--query", "Command.CommandId", "--output", "text")
 	if err != nil {
-		return err
+		return "", err
 	}
-	for range 40 {
+	for end := time.Now().Add(wait + 30*time.Second); time.Now().Before(end); {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return "", ctx.Err()
 		case <-time.After(2 * time.Second):
 		}
 		status, _ := awsCLI(ctx, "ssm", "get-command-invocation", "--command-id", id, "--instance-id", instance,
@@ -123,14 +130,20 @@ func pushHearth(ctx context.Context, t auth.Token) error {
 		switch status {
 		case "", "Pending", "InProgress", "Delayed":
 			continue
-		case "Success":
-			return nil
+		}
+		out, _ := awsCLI(ctx, "ssm", "get-command-invocation", "--command-id", id, "--instance-id", instance,
+			"--query", "StandardOutputContent", "--output", "text")
+		if out != "" {
+			out += "\n"
+		}
+		if status == "Success" {
+			return out, nil
 		}
 		msg, _ := awsCLI(ctx, "ssm", "get-command-invocation", "--command-id", id, "--instance-id", instance,
 			"--query", "StandardErrorContent", "--output", "text")
-		return fmt.Errorf("on hearth: %s: %s", status, msg)
+		return out, fmt.Errorf("on hearth: %s: %s", status, msg)
 	}
-	return errors.New("hearth didn't answer in 80 s")
+	return "", fmt.Errorf("hearth didn't answer in %s", wait+30*time.Second)
 }
 
 // authPut is `serene auth put BROKER USER ISSUED EXPIRES SEALED` on hearth:

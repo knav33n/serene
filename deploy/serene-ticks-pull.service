@@ -1,0 +1,11 @@
+[Unit]
+Description=serene ticks pull: hearth's tick files of expired contracts into ~/INSIGHTS/ticks, then deleted on hearth
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Workspace/serene
+Environment=AWS_PROFILE=iac AWS_REGION=ap-south-1
+ExecStart=%h/.local/bin/serene ticks pull --slack
+TimeoutStartSec=30min
