@@ -39,6 +39,7 @@ func runEquitiesNear52(ctx context.Context, args []string) error {
 	frac := fs.Float64("pct", 0.95, "close at least this fraction of the 52-week high")
 	minVol := fs.Int64("min-volume", 10000, "volume above this on every trading day of the year")
 	useSlack := fs.Bool("slack", false, "post the CSV to SLACK_NEAR52_CHANNEL, failures to SLACK_ALERT_CHANNEL")
+	prune := fs.Bool("prune", false, "after the run, delete the price files of years before last year and CSVs over 30 days old (for hearth's small disk)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -79,6 +80,11 @@ func runEquitiesNear52(ctx context.Context, args []string) error {
 	}
 	fmt.Println(summary)
 	fmt.Println("wrote", path)
+	if *prune {
+		if err := near52Prune(*dir, d); err != nil {
+			fmt.Fprintln(os.Stderr, "serene: prune:", err)
+		}
+	}
 	if client == nil {
 		return nil
 	}
@@ -183,10 +189,6 @@ func marketCaps(ctx context.Context, dir string, d market.Date, listed []data.Li
 	body, err := httpGet(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("market caps: %w", err)
-	}
-	raw := filepath.Join(dir, "pr", filepath.Base(url))
-	if err := os.MkdirAll(filepath.Dir(raw), 0o755); err == nil {
-		os.WriteFile(raw, body, 0o644)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 	if err != nil {
@@ -327,4 +329,34 @@ func leadingSectors(counts map[string]int, n int) string {
 		parts = append(parts, fmt.Sprintf("%s %d", name, counts[name]))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// near52Prune keeps only what near52 reads: the raw files and store years from
+// last January on (365 days back plus this year's volumes), and a month of CSVs.
+func near52Prune(dir string, d market.Date) error {
+	var errs []error
+	keep := d.Year - 1
+	years, _ := filepath.Glob(filepath.Join(dir, "raw", "*"))
+	for _, p := range years {
+		if y, err := strconv.Atoi(filepath.Base(p)); err == nil && y < keep {
+			errs = append(errs, os.RemoveAll(p))
+			marketLog("prune: removed %s", p)
+		}
+	}
+	stores, _ := filepath.Glob(filepath.Join(dir, "stocks", "year=*.parquet"))
+	for _, p := range stores {
+		y, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "year="), ".parquet"))
+		if err == nil && y < keep {
+			errs = append(errs, os.Remove(p))
+			marketLog("prune: removed %s", p)
+		}
+	}
+	cutoff := d.AddDays(-30).String()
+	csvs, _ := filepath.Glob(filepath.Join(dir, "near52", "*.csv"))
+	for _, p := range csvs {
+		if strings.TrimSuffix(filepath.Base(p), ".csv") < cutoff {
+			errs = append(errs, os.Remove(p))
+		}
+	}
+	return errors.Join(errs...)
 }

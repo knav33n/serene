@@ -19,7 +19,10 @@ command -v aarch64-linux-gnu-g++ > /dev/null ||
 CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ \
   go build -trimpath -ldflags '-s -w' -o "$work/release/serene" ./cmd/serene
 cp deploy/hearth/host.sh "$work/release/"
-mkdir "$work/release/configs" && cp configs/costs_mcx.yaml configs/costs.yaml "$work/release/configs/"
+mkdir "$work/release/configs" && cp configs/costs_mcx.yaml configs/costs.yaml configs/sectors.csv "$work/release/configs/"
+# equities near52 adjusts prices for splits and bonuses with this machine's latest
+# `serene equities adjust`; hearth keeps the copy from its last deploy.
+[[ ! -f data/equities/adjust/factors.parquet ]] || cp data/equities/adjust/factors.parquet "$work/release/"
 shopt -s nullglob # no units: host.sh removes the installed ones
 for u in deploy/hearth/serene-*.service deploy/hearth/serene-*.timer; do cp "$u" "$work/release/"; done
 shopt -u nullglob
