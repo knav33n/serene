@@ -1,0 +1,11 @@
+[Unit]
+Description=serene market roc, weekdays at 16:00 IST
+
+[Timer]
+# Kite's daily candle is the 15:30 close; NSE's official close file lands near
+# midnight, too late. Holidays are caught by the command.
+OnCalendar=Mon..Fri *-*-* 16:00:00 Asia/Kolkata
+Persistent=false
+
+[Install]
+WantedBy=timers.target

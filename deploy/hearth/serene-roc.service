@@ -1,0 +1,12 @@
+[Unit]
+Description=serene market roc: NIFTY + Smallcap 100 20-month ROC and NIFTY vs 400 EMA to Slack
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene market roc --slack
+TimeoutStartSec=3min

@@ -73,6 +73,7 @@ const usage = `serene researches and trades Indian index options.
   serene market report        [--date DATE] [--data DIR] [--catalog FILE] [--reports DIR]
   serene market daily         [--slack] [--data DIR] [--catalog FILE] [--reports DIR]
   serene market check         [--data DIR] [--catalog FILE]
+  serene market roc           [--slack] [--date YYYY-MM-DD] [--store DIR]
 
   serene equities fetch       [--from DATE] [--to DATE] [--rebuild] [--data DIR]
   serene equities check       [--symbols A,B] [--from DATE] [--to DATE] [--data DIR]
@@ -238,6 +239,8 @@ func run(ctx context.Context, args []string) error {
 		return runMarketDaily(ctx, rest)
 	case "market check":
 		return runMarketCheck(ctx, rest)
+	case "market roc":
+		return runMarketROC(ctx, rest)
 	case "equities fetch":
 		return runEquitiesFetch(ctx, rest)
 	case "equities check":
