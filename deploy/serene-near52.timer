@@ -1,0 +1,12 @@
+[Unit]
+Description=serene equities near52, 20:00 IST on weekdays
+
+[Timer]
+# NSE's bhavcopy and PR zip (market caps) land about 16:30 IST. Holidays exit
+# without posting. A missed run (machine off) runs at next boot; before 17:00
+# it reports the last trading day.
+OnCalendar=Mon..Fri 20:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -78,6 +78,7 @@ const usage = `serene researches and trades Indian index options.
   serene equities check       [--symbols A,B] [--from DATE] [--to DATE] [--data DIR]
   serene equities adjust      [--symbols A,B] [--recheck] [--data DIR]
   serene equities daily       [--data DIR]
+  serene equities near52      [--date DATE] [--pct 0.95] [--min-volume 10000] [--slack] [--data DIR]
 
   serene fyers probe          [--underlying A,B] [--config configs/fyers.yaml]   (what history Fyers really serves; saves probe.parquet)
   serene fyers lots           (NSE/BSE F&O bhavcopies -> each expiry's lot, strikes and unadjusted price; universe.csv of every F&O stock since 2018)
@@ -245,6 +246,8 @@ func run(ctx context.Context, args []string) error {
 		return runEquitiesAdjust(ctx, rest)
 	case "equities daily":
 		return runEquitiesDaily(ctx, rest)
+	case "equities near52":
+		return runEquitiesNear52(ctx, rest)
 	case "mcx fetch":
 		return runMCXFetch(ctx, rest)
 	case "etf fetch":

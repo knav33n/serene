@@ -1,0 +1,36 @@
+# Sectors (NSE's names) for stocks outside the Nifty Total Market and Microcap 250 lists, read by serene equities near52.
+# Those lists win when a stock is in both. Added by hand 2026-12-07.
+symbol,industry
+AARTIDRUGS,Healthcare
+APLLTD,Healthcare
+ARFIN,Metals & Mining
+AVTNPL,Fast Moving Consumer Goods
+CARRARO,Automobile and Auto Components
+DALMIASUG,Fast Moving Consumer Goods
+DBOL,Fast Moving Consumer Goods
+DELTACORP,Consumer Services
+GMMPFAUDLR,Capital Goods
+KMSUGAR,Fast Moving Consumer Goods
+KOPRAN,Healthcare
+MANIPALHOS,Healthcare
+MGEL,Fast Moving Consumer Goods
+MMFL,Automobile and Auto Components
+NITINSPIN,Textiles
+ORIENTHOT,Consumer Services
+PARAGMILK,Fast Moving Consumer Goods
+RATNAVEER,Metals & Mining
+SAMBHV,Metals & Mining
+SHALPAINTS,Consumer Durables
+SIMPLEXINF,Construction
+STYLEBAAZA,Consumer Services
+SYNCOMF,Healthcare
+TFCILTD,Financial Services
+UTTAMSUGAR,Fast Moving Consumer Goods
+VEEFIN,Information Technology
+VRLLOG,Services
+AONESTEELS,Metals & Mining
+DHOOTTRANS,Automobile and Auto Components
+INDOMIM,Capital Goods
+NELCAST,Capital Goods
+RAYMOND,Realty
+HEGRAPHITE,Capital Goods
