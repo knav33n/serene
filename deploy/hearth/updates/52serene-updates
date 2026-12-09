@@ -1,0 +1,16 @@
+// serene (moved from project_calm): every Ubuntu update (security and the rest) installed by
+// unattended-upgrades at 04:00 IST (apt-daily-upgrade.timer.conf), and a reboot right after if one
+// needs it (a new kernel), so it's all done long before 09:00. serene's services come back by
+// themselves and do nothing until their 09:00+ sessions, so a 04:00 reboot posts nothing to Slack.
+// Installed in /etc/apt/apt.conf.d/ by deploy/hearth/host.sh; Ubuntu's 50unattended-upgrades
+// still has the security origins, this adds the regular updates to them.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+Unattended-Upgrade::Allowed-Origins {
+    "${distro_id}:${distro_codename}-updates";
+};
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "now";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";

@@ -29,10 +29,8 @@ IST), so log in once a day. Tokens can place real orders, so they're encrypted
 with `SERENE_TOKEN_KEY` before being stored in Postgres, and never shown in the
 terminal or logs. `serene auth` serves the login page on 127.0.0.1:8080 and opens it.
 
-serene is the only place logins are made. project_calm no longer logs in: each
-login made here is also written into calm's `trading.broker_sessions`
-(`CALM_DATABASE_URL`, in the clear as calm keeps it), and Zerodha's and Upstox's
-are pushed to hearth, which stores them and writes them into hearth's calm.
+serene is the only place logins are made. The logins hearth trades with are
+pushed to hearth, which stores them in its own token store.
 
 Setup:
 
@@ -58,7 +56,7 @@ Daily use:
 ./serene auth                  # the login page (--no-open: don't open the browser); Ctrl+C stops it
 ./serene auth status           # shows each login, never the token
 ./serene auth logout upstox    # revokes the token at the broker and deletes it
-./serene auth push zerodha     # sends a stored login to hearth again (--hearth=false: calm here only)
+./serene auth push zerodha     # sends a stored login to hearth again
 ./serene auth --hearth=false   # logs in without pushing to hearth
 ```
 
@@ -77,8 +75,7 @@ After a Zerodha or Upstox login, serene pushes it to hearth through Systems
 Manager (AWS profile `iac`, `ap-south-1`): it seals the token with hearth's own
 `SERENE_TOKEN_KEY` (from `deploy/hearth/server.env`), so the command, which
 Systems Manager keeps in its history, never carries the token in the clear.
-hearth runs `serene auth put` with it, which stores it and writes it into
-hearth's calm. A push that fails leaves the local login in place and says to
+hearth runs `serene auth put` with it, which stores it. A push that fails leaves the local login in place and says to
 retry with **Send again** on the page, or `serene auth push`. Breeze and Fyers stay on this machine.
 
 Code gets a token with `auth.Load(ctx, store, "upstox")`. Trading should also

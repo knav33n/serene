@@ -33,7 +33,7 @@ type Status struct {
 	Sent      []Delivery `json:"sent,omitempty"` // where the last login was handed on
 }
 
-// Delivery is one place a login is handed on to (project_calm here, hearth).
+// Delivery is one place a login is handed on to (hearth).
 type Delivery struct {
 	To    string `json:"to"`
 	State string `json:"state"` // sending, ok, failed
@@ -60,7 +60,7 @@ type Server struct {
 	Store     Store
 	Now       func() time.Time
 	UI        fs.FS // the built page; its login.html is served at /
-	// After hands a new login on (project_calm, hearth), reporting each place
+	// After hands a new login on (to hearth), reporting each place
 	// as it goes. It runs in the background, so the page shows its progress.
 	After func(ctx context.Context, broker string, report func(Delivery))
 	Log   func(format string, a ...any)

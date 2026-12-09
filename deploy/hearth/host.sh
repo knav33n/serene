@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs on hearth as root (deploy.sh sends it over Systems Manager) from the unpacked release:
-# installs the binary, writes .env from /serene/env, lets serene write project_calm's broker
-# logins, installs and starts the timers and services it ships (removing any it no longer does),
-# and makes the manual trades page (serene-manual) the home page of hearth's Caddy site. The iac
+# installs the binary, writes .env from /serene/env, sets up the 04:00 Ubuntu updates, installs
+# and starts the timers and services it ships (removing any it no longer does), and makes the
+# manual trades page (serene-manual) the home page of hearth's Caddy site. The iac
 # serene stack's setup.sh made the user, /home/serene/app and the database.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -23,12 +23,14 @@ grep -q '^SERENE_TOKEN_KEY=.' <<< "$value" || { echo "/serene/env has no SERENE_
 install -m 600 -o serene -g serene /dev/null "$app/.env"
 printf '%s\n' "$value" > "$app/.env"
 
-# Again on every deploy: calm infra restore recreates project_calm, which drops the grants.
-sudo -u postgres psql -v ON_ERROR_STOP=1 -q -d project_calm <<'SQL'
-grant connect on database project_calm to serene;
-grant usage on schema trading to serene;
-grant select, insert, update on trading.broker_sessions to serene;
-SQL
+# Ubuntu updates at 04:00 IST with a reboot if one is needed (updates/52serene-updates), and the
+# apt timers moved to 03:30 / 04:00. project_calm's copies, which this replaces, are removed.
+install -m 644 updates/52serene-updates /etc/apt/apt.conf.d/52serene-updates
+rm -f /etc/apt/apt.conf.d/52calm-updates
+for timer in apt-daily apt-daily-upgrade; do
+  install -D -m 644 updates/$timer.timer.conf /etc/systemd/system/$timer.timer.d/serene.conf
+  rm -f /etc/systemd/system/$timer.timer.d/calm.conf
+done
 
 shopt -s nullglob
 # Units dropped from the release are stopped and removed.

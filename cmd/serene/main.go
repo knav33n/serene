@@ -43,7 +43,7 @@ const usage = `serene researches and trades Indian index options.
   serene auth [--no-open]          the login page on 127.0.0.1:8080: log in to each broker, see where each login went
   serene auth status               show each broker's login, never the token
   serene auth logout BROKER        revoke a token at the broker and delete it
-  serene auth push [BROKER...]     hand stored logins to project_calm, and Zerodha / Upstox to hearth, again
+  serene auth push [BROKER...]     hand stored logins to hearth again
 
   serene manual [--addr 127.0.0.1:8767] [--slack] [--limit-wait 60s]   the manual trades page: REAL Nifty orders on Zerodha / Upstox
 

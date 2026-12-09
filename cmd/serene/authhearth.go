@@ -20,7 +20,7 @@ import (
 const hearthEnv = "deploy/hearth/server.env"
 
 // hearthBrokers are the logins hearth trades with: serene's signals, live
-// and manual orders, and project_calm's worker.
+// and manual orders.
 var hearthBrokers = map[string]bool{"zerodha": true, "upstox": true, "fyers": true, "breeze": true}
 
 // envValue reads one variable from a .env file without setting it.
@@ -147,8 +147,7 @@ func hearthRun(ctx context.Context, comment, script string, wait time.Duration) 
 }
 
 // authPut is `serene auth put BROKER USER ISSUED EXPIRES SEALED` on hearth:
-// it opens the sealed token with this machine's key, stores it, and writes it
-// into project_calm (CALM_DATABASE_URL).
+// it opens the sealed token with this machine's key and stores it.
 func authPut(ctx context.Context, store auth.Store, args []string) error {
 	if len(args) != 5 {
 		return errors.New("usage: serene auth put BROKER USER ISSUED EXPIRES SEALED")
@@ -179,25 +178,11 @@ func authPut(ctx context.Context, store auth.Store, args []string) error {
 		return err
 	}
 	fmt.Printf("%s: stored %s's login until %s\n", t.Broker, t.UserID, t.ExpiresAt.Format(time.RFC3339))
-	return exportCalm(ctx, t)
+	return nil
 }
 
-// exportCalm writes a login into project_calm when CALM_DATABASE_URL is set.
-func exportCalm(ctx context.Context, t auth.Token) error {
-	url := os.Getenv("CALM_DATABASE_URL")
-	if url == "" {
-		return nil
-	}
-	ok, err := auth.ExportCalm(ctx, url, t)
-	if ok {
-		fmt.Printf("%s: written to project_calm\n", t.Broker)
-	}
-	return err
-}
-
-// afterLogin hands a new login on: to project_calm here, then to hearth for
-// the brokers it trades with (unless toHearth is false), reporting each place
-// as it starts and as it ends.
+// afterLogin hands a new login on to hearth for the brokers it trades with
+// (unless toHearth is false), reporting each place as it starts and as it ends.
 func afterLogin(ctx context.Context, store auth.Store, broker string, toHearth bool, report func(auth.Delivery)) error {
 	t, err := store.Get(ctx, broker)
 	if err != nil {
@@ -212,9 +197,6 @@ func afterLogin(ctx context.Context, store auth.Store, broker string, toHearth b
 			return
 		}
 		report(auth.Delivery{To: to, State: "ok"})
-	}
-	if os.Getenv("CALM_DATABASE_URL") != "" {
-		send("calm", func() error { _, err := auth.ExportCalm(ctx, os.Getenv("CALM_DATABASE_URL"), t); return err })
 	}
 	if toHearth && hearthBrokers[broker] {
 		send("hearth", func() error { return pushHearth(ctx, t) })

@@ -32,7 +32,6 @@ func TestPushedLoginOpensOnlyWithHearthsKey(t *testing.T) {
 	if strings.Contains(strings.Join(args, " "), "THE-TOKEN") {
 		t.Fatal("the token is in the command in the clear")
 	}
-	t.Setenv("CALM_DATABASE_URL", "")
 	t.Setenv("SERENE_TOKEN_KEY", other)
 	if err := authPut(context.Background(), &oneStore{}, args); err == nil {
 		t.Fatal("opened with another key")
