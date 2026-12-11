@@ -1,0 +1,12 @@
+[Unit]
+Description=serene paper ironfly, one pass a minute through the trading day
+
+[Timer]
+# Entry 09:22, exit 15:00; passes before 09:15, after 15:30 and on holidays do
+# nothing. Eight seconds in, so the minute that just closed is in Kite's candles.
+OnCalendar=Mon..Fri *-*-* 09..15:*:08 Asia/Kolkata
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

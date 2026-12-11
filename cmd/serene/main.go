@@ -110,6 +110,7 @@ Not built yet:
   serene forward buttons-test [--strategy goldm_hma_1h] [--side buy] [--channel ID]   (post a test futures button; click them against serene manual --slack --slack-dry-run)
   serene paper ticks          [--dir data/ticks] [--paper data/paper]   (long-running: Kite full-mode ticks of the ATM and ±100 NIFTY, SENSEX and BANKNIFTY CE/PE, the NIFTY 50 index and NIFTY's nearest future, 09:14–15:31 on trading days, into data/ticks)
   serene paper depth          [--slack] [--until 2027-01-01] [--replay D] [--probe 30s] [--upstox-mode full_d30|full]   (long-running: NIFTY ATM CE/PE depth from Fyers TBT (50 levels) and Upstox, 09:14–15:31 on trading days, recorded to data/depth; OBI and OFI paper trades per feed, one summary a day at 15:20 to SLACK_OBI_CHANNEL / SLACK_OFI_CHANNEL)
+  serene paper ironfly        [--slack] [--check] [--replay <day>/chain.csv]   (NIFTY ATM iron fly 09:22–15:00, 10 lots on paper: one book adjusts on a held opening-range break, one never does; one pass a minute, all to SLACK_IRONFLY_CHANNEL)
   serene live stbt            [--slack] [--check] [--only nifty|sensex]   (1DTE ATM straddles, STBT: NIFTY 13:00 W&T −5 / SENSEX 11:00 W&T −10, SL 40% trail 20/10, re-entry at cost; 1 lot each on Zerodha NRML)
   serene live cloudmom        [--slack] [--check] [--names GOLDM,SILVERM] [--channel C0CGPBDNDB5]   (CloudMomentum aggressive: 1h, long+short, 3/5 vote, swing break, 3×ATR SL order; 1 lot each on Zerodha NRML)
   serene research cloudmom    [--data ~/INSIGHTS/fyers/mcx] [--from 2026-01-01] [--to DATE] [--slip-ticks 1]   (replay; matches backtest101's bt-futures run)
@@ -279,6 +280,8 @@ func run(ctx context.Context, args []string) error {
 		return runTicksPull(ctx, rest)
 	case "paper depth":
 		return runDepth(ctx, rest)
+	case "paper ironfly":
+		return runIronFly(ctx, rest)
 	case "live stbt":
 		return runLiveSTBT(ctx, rest)
 	case "live cloudmom":
