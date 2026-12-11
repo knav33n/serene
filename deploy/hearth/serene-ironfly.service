@@ -1,5 +1,5 @@
 [Unit]
-Description=serene paper ironfly: the "We trade" NIFTY iron fly, 10 lots on paper (no orders)
+Description=serene paper ironfly: the "We trade" NIFTY iron fly, 2 lots on paper (no orders)
 Wants=network-online.target
 After=network-online.target postgresql.service
 

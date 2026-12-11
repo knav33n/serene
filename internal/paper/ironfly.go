@@ -30,10 +30,10 @@ type FlyConfig struct {
 
 // DefaultFly is the frozen forward test.
 func DefaultFly() FlyConfig {
-	return FlyConfig{Lots: 10, Wing: 400, Step: 50, Chain: 1000,
+	return FlyConfig{Lots: 2, Wing: 400, Step: 50, Chain: 1000,
 		Entry: 9*60 + 22, EntryBy: 9*60 + 30, Exit: 15 * 60, ForceLast: 15*60 + 29,
 		RangeFrom: 9*60 + 15, RangeTo: 9*60 + 45, LastAdjust: 14*60 + 30,
-		Confirm: 10, PCRLook: 30, MaxAdjust: 2, Poke: 3, Stop: 24000}
+		Confirm: 10, PCRLook: 30, MaxAdjust: 2, Poke: 3, Stop: 4800}
 }
 
 // FlyKey names an option of the traded expiry: "26000CE".

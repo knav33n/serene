@@ -55,7 +55,7 @@ func (x *flySim) run(from, to int) {
 }
 
 func newFlySim(path func(m int) float64, up bool) *flySim {
-	return &flySim{s: FlyState{Qty: 650}, path: path, bad: map[int]string{}, pcr: func(m int) float64 {
+	return &flySim{s: FlyState{Qty: 130}, path: path, bad: map[int]string{}, pcr: func(m int) float64 {
 		if up {
 			return 1 + float64(m)/1000
 		}
@@ -92,8 +92,8 @@ func TestFlyNineMinutesIsAPoke(t *testing.T) {
 	if x.s.Strike != 26000 || len(x.s.Rules.Legs) != 0 || len(x.s.Rules.Fills) != 8 {
 		t.Fatalf("%+v", x.s.Rules)
 	}
-	// 4 sold at 100 and bought at 101, each way: −1 × 650 × 4, and 8 × ₹10
-	if x.s.Plain.Net() != -2680 || !x.s.Over() {
+	// 4 sold at 100 and bought at 101, each way: −1 × 130 × 4, and 8 × ₹10
+	if x.s.Plain.Net() != -600 || !x.s.Over() {
 		t.Fatalf("net %v over %v", x.s.Plain.Net(), x.s.Over())
 	}
 }
@@ -133,7 +133,7 @@ func TestFlyTenMinutesAdjustsThenFlips(t *testing.T) {
 		t.Fatal("the plain fly must not adjust")
 	}
 	x.run(660, 719)
-	if x.s.Side != -1 || len(x.s.Rules.Legs) != 2 || x.s.Rules.Legs[0] != (FlyLeg{25900, "CE", -650}) || x.s.Rules.Legs[1] != (FlyLeg{26300, "CE", 650}) {
+	if x.s.Side != -1 || len(x.s.Rules.Legs) != 2 || x.s.Rules.Legs[0] != (FlyLeg{25900, "CE", -130}) || x.s.Rules.Legs[1] != (FlyLeg{26300, "CE", 130}) {
 		t.Fatalf("side %d legs %+v", x.s.Side, x.s.Rules.Legs)
 	}
 	x.run(720, 900)
@@ -162,14 +162,14 @@ func TestFlyNeedsPCR(t *testing.T) {
 
 func TestFlyStop(t *testing.T) {
 	x := newFlySim(between(0, 0, 0), true)
-	x.px = func(m int, k float64, r string) float64 { // shorts up 40 points at 11:00: 40 × 650 = ₹26,000
+	x.px = func(m int, k float64, r string) float64 { // shorts up 40 points at 11:00: 40 × 130 = ₹5,200
 		if m >= 660 && k == 26000 && r == "CE" {
 			return 140
 		}
 		return 100
 	}
 	x.run(flyOpen, 900)
-	if x.s.Rules.Closed != "stop" || x.s.Plain.Closed != "15:00" || x.s.Rules.Net() > -24000 {
+	if x.s.Rules.Closed != "stop" || x.s.Plain.Closed != "15:00" || x.s.Rules.Net() > -4800 {
 		t.Fatalf("%+v", x.s.Rules)
 	}
 }

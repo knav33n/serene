@@ -22,7 +22,7 @@ import (
 )
 
 // runIronFly paper trades the "We trade" NIFTY iron fly (internal/paper/ironfly.go):
-// no orders, 10 lots, two books (Rules adjusts, Plain never does). A timer
+// no orders, 2 lots, two books (Rules adjusts, Plain never does). A timer
 // runs one pass a minute, 09:15–15:30. Everything goes to
 // SLACK_IRONFLY_CHANNEL. State is data/live/ironfly-<day>.json, each pass's
 // option chain is added to data/ironfly/<day>.csv, and each day's two results
@@ -267,7 +267,7 @@ func saveFlyChain(path string, exp market.Date, t paper.FlyTick) error {
 func flyEventText(e paper.FlyEvent, st *flyDay) string {
 	switch e.Kind {
 	case "entry":
-		return fmt.Sprintf(":dart: %s entered, 10 lots, %s expiry. %s", flyTitle, st.Expiry, e.Text)
+		return fmt.Sprintf(":dart: %s entered, %d lots, %s expiry. %s", flyTitle, paper.DefaultFly().Lots, st.Expiry, e.Text)
 	case "skip":
 		return fmt.Sprintf(":double_vertical_bar: %s skipped today: %s", flyTitle, e.Text)
 	case "range":
@@ -286,7 +286,7 @@ func flyEventText(e paper.FlyEvent, st *flyDay) string {
 	return flyTitle + " " + e.Text
 }
 
-const flyCapital = 1200000
+const flyCapital = 240000 // their ₹12L for 10 lots, scaled to 2
 
 var flyHeader = []string{"day", "book", "expiry", "strike", "adjusts", "at_extreme", "gross", "charges", "net", "worst", "closed"}
 
@@ -324,7 +324,7 @@ func flyReport(ctx context.Context, client *slack.Client, channel, report string
 
 type flyTotal struct {
 	days, won int
-	net, mdd  float64 // mdd is a fraction of the account's peak, from ₹12L
+	net, mdd  float64 // mdd is a fraction of the account's peak, from flyCapital
 }
 
 func flyTotals(report string) (map[string]flyTotal, error) {
@@ -408,7 +408,7 @@ func replayFly(path, expiry string, costs *cost.Schedule) error {
 	}
 	sort.Slice(bars, func(a, b int) bool { return bars[a].Time.Before(bars[b].Time) })
 	cfg := paper.DefaultFly()
-	st := flyDay{Day: day, FlyState: paper.FlyState{Qty: 650}}
+	st := flyDay{Day: day, FlyState: paper.FlyState{Qty: 65 * cfg.Lots}}
 	quotes := map[string]paper.FlyQuote{}
 	for m := 9*60 + 15; m <= 15*60+30 && !st.Over(); m++ {
 		for k, q := range opts[m-1] { // what was known when minute m began
