@@ -1,0 +1,12 @@
+[Unit]
+Description=serene levels build: the next session's key-level zones to data/levels, digest of new, changed and invalidated zones to Slack
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene levels build --slack --prune
+TimeoutStartSec=30min

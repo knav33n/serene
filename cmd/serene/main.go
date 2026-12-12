@@ -84,6 +84,10 @@ const usage = `serene researches and trades Indian index options.
   serene scan open            [--csv data/scans] [--min-turnover 10] [--top 25] [--slack] [--data DIR]   (09:31: open = low/high held 15 min on indices + F&O stocks, breakouts + volume shockers so far; Kite quotes)
   serene scan close           [--peak-pct 0.2] [--min-turnover 10] [--top 25] [--slack] [--data DIR]   (16:00: closed at the day's high, breakouts + volume shockers on the day)
   serene scan pull            [--dest ~/INSIGHTS/scans]   (copy hearth's scan CSVs here; a local timer runs it weekdays 16:15)
+  serene levels build         [--for DATE] [--symbols A,B] [--slack] [--prune] [--config configs/levels.yaml]   (key-level zones of F&O stocks + indices, scored 0–100 → data/levels/<day>-zones.csv; hearth 15:45)
+  serene levels watch         [--slack] [--symbols A,B] [--replay DATE]   (long-running on hearth: Kite ticks against the zones, alerts to SLACK_LEVELS_CHANNEL)
+  serene levels show SYMBOL   [--min 60] [--fresh]   (a symbol's zones and their score components)
+  serene levels pull          [--dest ~/INSIGHTS/levels]   (copy hearth's levels CSVs here; a local timer runs it weekdays 16:00)
 
   serene fyers probe          [--underlying A,B] [--config configs/fyers.yaml]   (what history Fyers really serves; saves probe.parquet)
   serene fyers lots           (NSE/BSE F&O bhavcopies -> each expiry's lot, strikes and unadjusted price; universe.csv of every F&O stock since 2018)
@@ -210,6 +214,8 @@ func run(ctx context.Context, args []string) error {
 		return runScan(ctx, "close", rest)
 	case "scan pull":
 		return runScanPull(ctx, rest)
+	case "levels build", "levels watch", "levels show", "levels pull":
+		return runLevels(ctx, args[1], rest)
 	case "research screens":
 		return runScreensResearch(ctx, rest)
 	case "research stockdiv":

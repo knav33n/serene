@@ -1,0 +1,11 @@
+[Unit]
+Description=serene levels pull: hearth's key-level CSVs into ~/INSIGHTS/levels
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Workspace/serene
+Environment=AWS_PROFILE=iac AWS_REGION=ap-south-1
+ExecStart=%h/.local/bin/serene levels pull
+TimeoutStartSec=10min

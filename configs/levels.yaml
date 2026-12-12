@@ -1,0 +1,49 @@
+# serene levels: key-level zones, their scores and the live alerts.
+# Every distance is in daily ATR(atr_period). Keys left out keep the defaults
+# in internal/levels/config.go. These are starting values, not tested ones.
+
+weights:            # score = weighted average of the components (each 0–1) × 100
+  touches: 25       # independent reactions (visits that turned away), up to touches_cap
+  volume: 25        # zone volume density as a percentile of the profile (D 250 days, 15m 60 sessions)
+  swing: 20         # biggest member swing vs twice its zigzag reversal, × tf_weight
+  recent: 15        # reactions decayed by recent_halflife_days
+  confluence: 15    # timeframes among the members (60%) and independent method families (40%)
+
+atr_period: 14
+range_atr: 8        # keep levels within this many ATRs of the last price
+swing_atr: {15m: 3, 1h: 2.5, 4h: 2, D: 1.5, W: 1}   # zigzag reversal, in each timeframe's own ATR
+tf_weight: {15m: 0.4, 1h: 0.55, 4h: 0.7, D: 0.85, W: 1}
+vp_lookback: {15m: 5, 1h: 20, 4h: 60, D: 250, W: 500}   # sessions of 15m bars (15m/1h/4h), daily bars (D/W)
+vp_bin_atr: 0.1
+vp_value_area: 0.7
+hvn_mult: 1.5
+psych_atr: 3
+fib_ratios: [0.382, 0.5, 0.618, 0.786]
+
+cluster_atr: 0.25   # levels this close join one zone
+min_width_atr: 0.1
+max_width_atr: 0.6  # wider groups split at their biggest gap
+
+reaction_atr: 0.5   # a visit counts as a reaction once a 1h close is this far away on the side it came from
+touches_cap: 8
+recent_halflife_days: 20
+stale_halflife_days: 90   # score × 0.5^(days since the last reaction / this), floored at stale_floor
+stale_floor: 0.25
+unproven_cap: 40    # no reaction and no volume node: score capped here
+broken_factor: 0.5  # a daily close through the zone: score × this, fading back to 1 over recent_halflife_days
+
+approach_atr: 0.5
+near_atr: 0.2
+reject_atr: 0.3
+rearm_atr: 1.0      # alerts re-arm once price is this far from the zone
+cooldown: 45m       # the same event on the same zone at most once in this
+confirm_tf: 15m     # breakouts and breakdowns need a completed candle close of this timeframe
+alert_min_score: 75 # Slack only for zones scoring this or more; every event goes to the alerts CSV
+change_score: 15    # a rebuilt zone "changed" when its score moves this much
+change_move_atr: 0.25   # or its middle moves this far
+change_range_atr: 2     # zone changes go to Slack only within this of price (all go to the changes CSV)
+# Slack volume (user, 2026-12-12): a 2026-12-11 replay posted ~1,070 price alerts and ~1,570
+# zone-change lines over 223 symbols at 60 with every event, so Slack gets only rejections and
+# confirmed breaks at 75+ (~160/day); approaching/very_near/entered are CSV only.
+slack_events: [rejection, breakout, breakdown]
+live_changes: false     # hourly zone changes: CSV only; the 15:45 build's digest posts the day's

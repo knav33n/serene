@@ -1,0 +1,11 @@
+[Unit]
+Description=serene levels build, 15:45 IST on weekdays
+
+[Timer]
+# After the 15:30 close, so the day's last bars are in; before the 16:00 pull.
+# A missed run runs at next boot, building for the next session.
+OnCalendar=Mon..Fri 15:45 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

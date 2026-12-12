@@ -29,7 +29,7 @@ func runScanPull(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	err := pullScans(ctx, expandHome(*dest))
+	err := pullHearthCSVs(ctx, "scans", expandHome(*dest))
 	if err != nil && *useSlack {
 		if lerr := auth.LoadDotEnv(".env"); lerr != nil || os.Getenv("SLACK_TOKEN") == "" {
 			fmt.Fprintln(os.Stderr, "scan pull: no Slack:", lerr)
@@ -41,7 +41,8 @@ func runScanPull(ctx context.Context, args []string) error {
 	return err
 }
 
-func pullScans(ctx context.Context, dest string) error {
+// pullHearthCSVs copies the CSVs of hearth's data/<sub> into dest, flat.
+func pullHearthCSVs(ctx context.Context, sub, dest string) error {
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
 	}
@@ -50,14 +51,14 @@ func pullScans(ctx context.Context, dest string) error {
 		return err
 	}
 	run := time.Now().UTC().Format("20060102T150405Z")
-	bucket, key := "serene-"+account, "scanpull/"+run+".tgz"
+	bucket, key := "serene-"+account, sub+"pull/"+run+".tgz"
 	putURL, err := presignPut(ctx, bucket, key, time.Hour)
 	if err != nil {
 		return err
 	}
-	script := "set -e; cd /home/serene/app; if [ ! -d data/scans ]; then echo 'no scans yet'; exit 0; fi; " +
-		"t=$(mktemp); tar -czf $t -C data scans; curl -fsS --retry 3 -T $t " + shellQuote(putURL) + "; rm -f $t; echo packed"
-	out, err := hearthRun(ctx, "serene scan pull "+run, script, 5*time.Minute)
+	script := "set -e; cd /home/serene/app/data; if [ ! -d " + sub + " ]; then echo 'no " + sub + " yet'; exit 0; fi; " +
+		"t=$(mktemp); find " + sub + " -maxdepth 1 -name '*.csv' -type f | tar -czf $t -T -; curl -fsS --retry 3 -T $t " + shellQuote(putURL) + "; rm -f $t; echo packed"
+	out, err := hearthRun(ctx, "serene "+sub+" pull "+run, script, 5*time.Minute)
 	if err != nil {
 		fmt.Print(out)
 		return err
@@ -71,24 +72,24 @@ func pullScans(ctx context.Context, dest string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	pack := filepath.Join(tmp, "scans.tgz")
+	pack := filepath.Join(tmp, sub+".tgz")
 	if _, err := awsCLI(ctx, "s3", "cp", "s3://"+bucket+"/"+key, pack, "--only-show-errors"); err != nil {
 		return err
 	}
 	if _, err := awsCLI(ctx, "s3", "rm", "s3://"+bucket+"/"+key, "--only-show-errors"); err != nil {
-		fmt.Fprintln(os.Stderr, "scan pull:", err)
+		fmt.Fprintln(os.Stderr, sub, "pull:", err)
 	}
-	n, changed, err := unpackScans(pack, dest)
+	n, changed, err := unpackCSVs(pack, sub, dest)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%d scan CSV(s) on hearth, %d new or changed, in %s\n", n, changed, dest)
+	fmt.Printf("%d %s CSV(s) on hearth, %d new or changed, in %s\n", n, sub, changed, dest)
 	return nil
 }
 
-// unpackScans writes the pack's scans/*.csv files into dest (flat) and
+// unpackCSVs writes the pack's <sub>/*.csv files into dest (flat) and
 // returns how many it held and how many differed from dest's copies.
-func unpackScans(pack, dest string) (n, changed int, err error) {
+func unpackCSVs(pack, sub, dest string) (n, changed int, err error) {
 	f, err := os.Open(pack)
 	if err != nil {
 		return 0, 0, err
@@ -111,7 +112,7 @@ func unpackScans(pack, dest string) (n, changed int, err error) {
 			continue
 		}
 		dir, name := filepath.Split(filepath.Clean(hd.Name))
-		if filepath.Clean(dir) != "scans" || !strings.HasSuffix(name, ".csv") || strings.HasPrefix(name, ".") {
+		if filepath.Clean(dir) != sub || !strings.HasSuffix(name, ".csv") || strings.HasPrefix(name, ".") {
 			continue
 		}
 		b, err := io.ReadAll(io.LimitReader(tr, 64<<20))

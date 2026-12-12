@@ -30,7 +30,7 @@ func TestScanCSVRoundTrip(t *testing.T) {
 	gz.Close()
 	f.Close()
 	for i, want := range []int{1, 0} { // the second pull changes nothing
-		n, changed, err := unpackScans(pack, dest)
+		n, changed, err := unpackCSVs(pack, "scans", dest)
 		if err != nil || n != 1 || changed != want {
 			t.Fatalf("pull %d: n %d changed %d err %v", i, n, changed, err)
 		}
