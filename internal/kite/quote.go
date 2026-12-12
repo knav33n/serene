@@ -16,12 +16,22 @@ type Quote struct {
 	Last          float64  `json:"last_price"`
 	Volume        int64    `json:"volume"` // traded today, in units
 	OI            float64  `json:"oi"`
+	OHLC          OHLC     `json:"ohlc"`
 	Timestamp     kiteTime `json:"timestamp"`
 	LastTradeTime kiteTime `json:"last_trade_time"`
 	Depth         struct {
 		Buy  []Level `json:"buy"`
 		Sell []Level `json:"sell"`
 	} `json:"depth"`
+}
+
+// OHLC is the day's open, high and low so far, and the previous trading day's
+// close.
+type OHLC struct {
+	Open  float64 `json:"open"`
+	High  float64 `json:"high"`
+	Low   float64 `json:"low"`
+	Close float64 `json:"close"`
 }
 
 // Level is one depth level.

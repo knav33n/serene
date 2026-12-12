@@ -1,0 +1,11 @@
+[Unit]
+Description=serene scan pull, 16:15 IST on weekdays
+
+[Timer]
+# After hearth's 16:00 close scan. Each run copies every CSV, so a missed run
+# (machine off, AWS login expired) is caught up by the next.
+OnCalendar=Mon..Fri 16:15 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=serene scan close, 16:00:00 IST on weekdays
+
+[Timer]
+# After the 15:30 close and NSE's closing session. Not Persistent: Kite's quotes reset overnight.
+# Holidays exit without posting.
+OnCalendar=Mon..Fri 16:00:00 Asia/Kolkata
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

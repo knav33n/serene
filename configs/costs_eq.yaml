@@ -1,0 +1,26 @@
+# Charges for NSE cash intraday (MIS) on Zerodha. Percentages are as quoted:
+# 0.025 = 0.025%. Used by `serene research screens`.
+#
+# Source: https://zerodha.com/charges/ (equity intraday), checked 2026-12-12.
+# Brokerage is min(₹20, 0.03%); at the ₹1L positions the research uses, 0.03%
+# is ₹30, so the flat ₹20 applies. The NSE transaction charge was cut to
+# 0.00297% from 2024-10-01 (true-to-label); the earlier 0.00322% is from
+# memory of old contract notes, not confirmed. Check contract notes before
+# relying on these to the rupee.
+periods:
+  - from: "2021-01-01"
+    brokerage_per_order: 20
+    stt_sell_pct: 0.025
+    stt_exercise_pct: 0
+    exchange_pct: {NSE: 0.00322}
+    sebi_pct: 0.0001
+    stamp_buy_pct: 0.003
+    gst_pct: 18
+  - from: "2024-10-01"
+    brokerage_per_order: 20
+    stt_sell_pct: 0.025
+    stt_exercise_pct: 0
+    exchange_pct: {NSE: 0.00297}
+    sebi_pct: 0.0001
+    stamp_buy_pct: 0.003
+    gst_pct: 18

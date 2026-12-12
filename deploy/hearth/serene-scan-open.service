@@ -1,0 +1,12 @@
+[Unit]
+Description=serene scan open: open = low/high held 15 min on indices + F&O stocks, breakouts + volume shockers so far, to Slack
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene scan open --slack
+TimeoutStartSec=10min

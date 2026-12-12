@@ -1,0 +1,12 @@
+[Unit]
+Description=serene scan open, 09:31:00 IST on weekdays
+
+[Timer]
+# 16 minutes after the 09:15 open, so the open has held as the day's low or high for 15 minutes.
+# Not Persistent: a run caught up later in the day would be stale.
+# Holidays exit without posting.
+OnCalendar=Mon..Fri 09:31:00 Asia/Kolkata
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=serene scan pull: hearth's scan CSVs into ~/INSIGHTS/scans
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Workspace/serene
+Environment=AWS_PROFILE=iac AWS_REGION=ap-south-1
+ExecStart=%h/.local/bin/serene scan pull --slack
+TimeoutStartSec=10min

@@ -67,6 +67,7 @@ const usage = `serene researches and trades Indian index options.
   serene research silvermfwd  [--strategy silverm_ema_15m|silverm_hma_1h] [--to DATE] [--judge] [--replay]   (frozen GOLDM rules on SILVERM, sessions from 2026-11-12)
   serene research mcxdow      [--names A,B] [--from DATE] [--to DATE] [--frame 1h] [--lookback 720h] [--multiple 2.5] [--slip-ticks 1] [--trades FILE]
   serene research dayfeatures [--from DATE] [--to DATE] [--data DIR] [--market DIR] [--out reports/dayfeatures.csv]
+  serene research screens     [--from 2022-01-01] [--split 2024-01-01] [--slip-bps 5] [--pick scan,dir,HH:MM,N,exit [--unseal]]   (short term breakouts + volume shockers by run time)
   serene research stockdiv    [--from 2005-01-01] [--to 2022-12-31] [--top 200] [--cost-pct 0.24] [--slip-bps 10] [--data DIR]
 
   serene market fetch         [--from DATE] [--to DATE] [--rebuild] [--data DIR] [--catalog FILE]
@@ -80,6 +81,9 @@ const usage = `serene researches and trades Indian index options.
   serene equities adjust      [--symbols A,B] [--recheck] [--data DIR]
   serene equities daily       [--data DIR]
   serene equities near52      [--date DATE] [--pct 0.95] [--min-volume 10000] [--slack] [--data DIR]
+  serene scan open            [--csv data/scans] [--min-turnover 10] [--top 25] [--slack] [--data DIR]   (09:31: open = low/high held 15 min on indices + F&O stocks, breakouts + volume shockers so far; Kite quotes)
+  serene scan close           [--peak-pct 0.2] [--min-turnover 10] [--top 25] [--slack] [--data DIR]   (16:00: closed at the day's high, breakouts + volume shockers on the day)
+  serene scan pull            [--dest ~/INSIGHTS/scans]   (copy hearth's scan CSVs here; a local timer runs it weekdays 16:15)
 
   serene fyers probe          [--underlying A,B] [--config configs/fyers.yaml]   (what history Fyers really serves; saves probe.parquet)
   serene fyers lots           (NSE/BSE F&O bhavcopies -> each expiry's lot, strikes and unadjusted price; universe.csv of every F&O stock since 2018)
@@ -200,6 +204,14 @@ func run(ctx context.Context, args []string) error {
 		return runFetch(ctx, rest)
 	case "research coverage":
 		return runCoverage(ctx, rest)
+	case "scan open":
+		return runScan(ctx, "open", rest)
+	case "scan close":
+		return runScan(ctx, "close", rest)
+	case "scan pull":
+		return runScanPull(ctx, rest)
+	case "research screens":
+		return runScreensResearch(ctx, rest)
 	case "research stockdiv":
 		return runStockDiv(ctx, rest)
 	case "research cloudmom":
