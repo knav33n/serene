@@ -306,12 +306,12 @@ func buildAll(syms []*levelSym, prev zonesFile, c levels.Config, now time.Time) 
 	return out, changes
 }
 
-// latestZones reads the newest zones-<day>.json before forDay, or nil.
-func latestZones(dir string, before market.Date) (zonesFile, string) {
-	files, _ := filepath.Glob(filepath.Join(dir, "zones-????-??-??.json"))
+// latestZones reads the newest <prefix>zones-<day>.json before forDay, or nil.
+func latestZones(dir, prefix string, before market.Date) (zonesFile, string) {
+	files, _ := filepath.Glob(filepath.Join(dir, prefix+"zones-????-??-??.json"))
 	sort.Strings(files)
 	for i := len(files) - 1; i >= 0; i-- {
-		day := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(files[i]), "zones-"), ".json")
+		day := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(files[i]), prefix+"zones-"), ".json")
 		if day >= before.String() {
 			continue
 		}
@@ -370,7 +370,7 @@ func levelsBuild(ctx context.Context, cfgPath, dir, dataDir, forFlag, symbols st
 	if err := loadLevelHistory(ctx, kc, dataDir, syms, forDay, now); err != nil {
 		return err
 	}
-	prev, prevPath := latestZones(dir, forDay)
+	prev, prevPath := latestZones(dir, "", forDay)
 	zf, changes := buildAll(syms, prev, c, now)
 	if len(zf) == 0 {
 		return errors.New("no symbol had enough history")
@@ -387,7 +387,7 @@ func levelsBuild(ctx context.Context, cfgPath, dir, dataDir, forFlag, symbols st
 	if err := appendChangesCSV(filepath.Join(dir, forDay.String()+"-changes.csv"), now, changes); err != nil {
 		return err
 	}
-	text := buildDigest(forDay, zf, changes, prevPath != "", c)
+	text := buildDigest(forDay, zf, changes, prevPath != "", c, "", "")
 	fmt.Println("wrote", csvPath)
 	if prune {
 		pruneLevels(dir, now)
@@ -431,7 +431,7 @@ func pruneLevels(dir string, now time.Time) {
 		age := now.Sub(info.ModTime())
 		name := e.Name()
 		if (strings.HasSuffix(name, ".csv") && age > 60*24*time.Hour) ||
-			(strings.HasPrefix(name, "zones-") && strings.HasSuffix(name, ".json") && age > 7*24*time.Hour) {
+			((strings.HasPrefix(name, "zones-") || strings.HasPrefix(name, "us-zones-")) && strings.HasSuffix(name, ".json") && age > 7*24*time.Hour) {
 			os.Remove(filepath.Join(dir, name))
 		}
 	}
@@ -495,7 +495,9 @@ func changeLine(sym string, ch levels.Change) string {
 	return ""
 }
 
-func buildDigest(forDay market.Date, zf zonesFile, changes map[string][]levels.Change, hadPrev bool, c levels.Config) string {
+// buildDigest is the build's Slack post; tag goes before its lines (":us: "),
+// prefix before its file names ("us-").
+func buildDigest(forDay market.Date, zf zonesFile, changes map[string][]levels.Change, hadPrev bool, c levels.Config, tag, prefix string) string {
 	zones, strong := 0, 0
 	for _, e := range zf {
 		zones += len(e.Zones)
@@ -506,8 +508,12 @@ func buildDigest(forDay market.Date, zf zonesFile, changes map[string][]levels.C
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, ":straight_ruler: *Key levels for %s*: %d symbols, %d zones, %d scoring %.0f or more. All in %s-zones.csv (~/INSIGHTS/levels after 16:00).\n",
-		forDay, len(zf), zones, strong, c.AlertMinScore, forDay)
+	label := "Key levels"
+	if tag != "" {
+		label = "US key levels"
+	}
+	fmt.Fprintf(&b, "%s:straight_ruler: *%s for %s*: %d symbols, %d zones, %d scoring %.0f or more. All in %s%s-zones.csv (~/INSIGHTS/levels after 16:00 IST).\n",
+		tag, label, forDay, len(zf), zones, strong, c.AlertMinScore, prefix, forDay)
 	if !hadPrev {
 		return b.String()
 	}
@@ -529,7 +535,7 @@ func buildDigest(forDay market.Date, zf zonesFile, changes map[string][]levels.C
 			if ch.Old != nil {
 				s = max(s, ch.Old.Score)
 			}
-			lines = append(lines, line{s, changeLine(sym, ch)})
+			lines = append(lines, line{s, tag + changeLine(sym, ch)})
 		}
 	}
 	sort.SliceStable(lines, func(i, j int) bool { return lines[i].score > lines[j].score })
@@ -538,7 +544,7 @@ func buildDigest(forDay market.Date, zf zonesFile, changes map[string][]levels.C
 	}
 	for i, l := range lines {
 		if i == 40 {
-			fmt.Fprintf(&b, "… and %d more in %s-changes.csv\n", len(lines)-40, forDay)
+			fmt.Fprintf(&b, "… and %d more in %s%s-changes.csv\n", len(lines)-40, prefix, forDay)
 			break
 		}
 		b.WriteString(l.text + "\n")
@@ -717,12 +723,18 @@ func runLevelsShow(ctx context.Context, args []string) error {
 			return fmt.Errorf("%s: too little history", sym)
 		}
 	}
+	printZones(sym, e, *minScore)
+	return nil
+}
+
+// printZones prints a symbol's zones, highest first.
+func printZones(sym string, e zonesEntry, minScore float64) {
 	fmt.Printf("%s  last %s  daily ATR %s\n", sym, px(e.Last), px(e.ATR))
 	fmt.Printf("%-17s %-10s %5s  %4s %4s %4s %4s %4s %4s  %3s %-12s %s\n", "zone", "role", "score",
 		"tch", "vol", "swg", "rec", "mtf", "stl", "rx", "tfs", "evidence")
 	for i := len(e.Zones) - 1; i >= 0; i-- {
 		z := e.Zones[i]
-		if z.Score < *minScore {
+		if z.Score < minScore {
 			continue
 		}
 		var tfs []string
@@ -736,7 +748,6 @@ func runLevelsShow(ctx context.Context, args []string) error {
 		fmt.Printf("%-17s %-10s %5.1f  %4.2f %4.2f %4.2f %4.2f %4.2f %4.2f  %3d %-12s %s\n", zoneRange(z), role, z.Score,
 			z.Touches, z.Volume, z.Swing, z.Recent, z.Confluence, z.Stale, z.Reactions, strings.Join(tfs, ","), zoneMethods(z, 6))
 	}
-	return nil
 }
 
 // reorderFlags moves flags ahead of positional arguments, so `show SYM

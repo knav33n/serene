@@ -1,0 +1,10 @@
+[Unit]
+Description=serene us levels build, 16:40 New York time on weekdays
+
+[Timer]
+# After the close's bars are out. A missed run runs at next boot, building for the next session.
+OnCalendar=Mon..Fri 16:40 America/New_York
+Persistent=true
+
+[Install]
+WantedBy=timers.target

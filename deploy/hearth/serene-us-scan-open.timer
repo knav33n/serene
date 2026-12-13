@@ -1,0 +1,13 @@
+[Unit]
+Description=serene us scan open, 10:02 New York time on weekdays
+
+[Timer]
+# The first 16 minutes from the 09:30 open, read from Alpaca's consolidated bars, which a free
+# plan gets 15 minutes late. New York time, so it follows US daylight saving (20:32 IST in
+# winter, 19:32 in summer). Not Persistent: a run caught up later would be stale. Holidays exit
+# without posting.
+OnCalendar=Mon..Fri 10:02:00 America/New_York
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

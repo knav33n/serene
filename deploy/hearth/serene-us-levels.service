@@ -1,0 +1,18 @@
+[Unit]
+Description=serene us levels watch: IEX prices of the most traded US stocks and the index ETFs against their key-level zones, 09:20–16:05 New York time on US trading days; rejecting and breaking strong zones go to SLACK_LEVELS_CHANNEL, every event to data/levels/us-<day>-alerts.csv
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene us levels watch --slack
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

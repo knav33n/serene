@@ -208,8 +208,26 @@ func scanStocks(ctx context.Context, mode, dir string, minCr, peak float64, top 
 		}
 	}
 
+	text, rows := renderScan(scanHits{bull, bear, peaks, stb, vs}, scanStyle{
+		title: "Stock scan", zone: "IST", money: "₹Cr/d", note: fmt.Sprintf("stocks with 20-day turnover ≥ ₹%g Cr; open/close screens: indices + F&O stocks", minCr),
+	}, mode, now, peak, top)
+	return text, rows, nil
+}
+
+// scanHits are a run's hits by screen.
+type scanHits struct{ bull, bear, peaks, stb, vs []scanHit }
+
+// scanStyle is what differs between the NSE and US posts.
+type scanStyle struct {
+	title, zone string // "Stock scan", "IST"
+	money       string // the turnover column's heading
+	note        string // which stocks the screens cover
+}
+
+// renderScan writes the Slack post and the CSV rows of a run.
+func renderScan(h scanHits, st scanStyle, mode string, now time.Time, peak float64, top int) (string, [][]string) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "*Stock scan — %s* %s IST\n", mode, now.Format("2006-01-02 15:04"))
+	fmt.Fprintf(&b, "*%s — %s* %s %s\n", st.title, mode, now.Format("2006-01-02 15:04"), st.zone)
 	var rows [][]string
 	write := func(screen, title, col, format string, hits []scanHit, turnover bool) {
 		sort.Slice(hits, func(i, j int) bool { return hits[i].rank > hits[j].rank })
@@ -229,7 +247,7 @@ func scanStocks(ctx context.Context, mode, dir string, minCr, peak float64, top 
 		b.WriteString("```\n")
 		tcol := ""
 		if turnover {
-			tcol = fmt.Sprintf(" %7s", "₹Cr/d")
+			tcol = fmt.Sprintf(" %7s", st.money)
 		}
 		fmt.Fprintf(&b, "%-14s %9s %7s %7s%s  %s\n", "name", "LTP", "chg%", col, tcol, "sector")
 		for _, h := range hits[:min(top, len(hits))] {
@@ -245,20 +263,20 @@ func scanStocks(ctx context.Context, mode, dir string, minCr, peak float64, top 
 	}
 	switch mode {
 	case "open":
-		write("open_low", "Open = low, held 15 min (bullish)", "vs open", "%+7.2f", bull, false)
-		write("open_high", "Open = high, held 15 min (bearish)", "vs open", "%+7.2f", bear, false)
+		write("open_low", "Open = low, held 15 min (bullish)", "vs open", "%+7.2f", h.bull, false)
+		write("open_high", "Open = high, held 15 min (bearish)", "vs open", "%+7.2f", h.bear, false)
 	case "close":
-		write("close_high", fmt.Sprintf("Closed at the day's high (within %g%%)", peak*100), "< high%", "%7.2f", peaks, false)
+		write("close_high", fmt.Sprintf("Closed at the day's high (within %g%%)", peak*100), "< high%", "%7.2f", h.peaks, false)
 	}
 	stbTitle, vsTitle := "Short term breakouts", "Volume shockers"
 	if mode == "open" {
 		stbTitle += " (day so far)"
 		vsTitle += " (day so far)"
 	}
-	fmt.Fprintf(&b, "\n_Breakouts and volume shockers: stocks with 20-day turnover ≥ ₹%g Cr; open/close screens: indices + F&O stocks._\n", minCr)
-	write("short_term_breakout", stbTitle, "brk%", "%7.1f", stb, true)
-	write("volume_shocker", vsTitle, "vol×", "%7.1f", vs, true)
-	return b.String(), rows, nil
+	fmt.Fprintf(&b, "\n_Breakouts and volume shockers: %s._\n", st.note)
+	write("short_term_breakout", stbTitle, "brk%", "%7.1f", h.stb, true)
+	write("volume_shocker", vsTitle, "vol×", "%7.1f", h.vs, true)
+	return b.String(), rows
 }
 
 // scanHistory loads every stock's daily closes and volumes up to prev, keyed by
@@ -307,17 +325,23 @@ func scanHistory(ctx context.Context, dir string, today, prev market.Date) (map[
 // writeScanCSV writes a run's hits, every one and not only those posted, to
 // dir/<date>-<mode>.csv, replacing a same-day run's file.
 func writeScanCSV(dir, mode string, now time.Time, rows [][]string) (string, error) {
+	return writeScanCSVAs(dir, now.Format(time.DateOnly)+"-"+mode+".csv", "turnover_cr", rows)
+}
+
+// writeScanCSVAs writes rows to dir/name under the scan header, its turnover
+// column named turnCol.
+func writeScanCSVAs(dir, name, turnCol string, rows [][]string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, now.Format(time.DateOnly)+"-"+mode+".csv")
+	path := filepath.Join(dir, name)
 	f, err := os.CreateTemp(dir, ".scan-*")
 	if err != nil {
 		return "", err
 	}
 	defer os.Remove(f.Name())
 	w := csv.NewWriter(f)
-	w.Write([]string{"date", "time", "run", "screen", "name", "ltp", "chg_pct", "metric", "value", "turnover_cr", "sector"})
+	w.Write([]string{"date", "time", "run", "screen", "name", "ltp", "chg_pct", "metric", "value", turnCol, "sector"})
 	w.WriteAll(rows)
 	if err := w.Error(); err != nil {
 		f.Close()

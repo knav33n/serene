@@ -1,0 +1,12 @@
+[Unit]
+Description=serene us scan close: US stocks closed at the day's high, breakouts + volume shockers on the day, to Slack
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene us scan close --slack
+TimeoutStartSec=15min

@@ -231,7 +231,7 @@ func Build(in Input, c Config, now time.Time) (zones []Zone, atr float64, ok boo
 	if !in.NoVolume {
 		profiles = []*Profile{
 			NewProfile(in.D[max(0, len(in.D)-c.VPLookback[TFD]):], c.VPBinATR*atr),
-			NewProfile(lastSessions(in.M15, c.VPLookback[TF4h]), c.VPBinATR*atr),
+			NewProfile(lastSessions(in.sess(), in.M15, c.VPLookback[TF4h]), c.VPBinATR*atr),
 		}
 	}
 	for i := range zones {

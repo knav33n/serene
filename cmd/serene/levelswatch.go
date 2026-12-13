@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"serene/internal/kite"
@@ -24,17 +25,9 @@ const (
 	levelsEnd   = 15*60 + 35
 )
 
-// levelBucket is the start and end of the bar of length d holding t, aligned
-// to the 09:15 open and cut at the 15:30 close.
-func levelBucket(t time.Time, d time.Duration) (start, end time.Time) {
-	day := market.DateOf(t)
-	open := day.At(9, 15)
-	start = open.Add(t.Sub(open) / d * d)
-	return start, minTime(start.Add(d), day.At(15, 30))
-}
-
 // candleBuilder builds one timeframe's live candle from prices.
 type candleBuilder struct {
+	sess  levels.Session
 	tf    levels.TF
 	start time.Time
 	end   time.Time
@@ -50,7 +43,7 @@ func (cb *candleBuilder) add(t time.Time, p, vol float64) (done levels.Bar, ok b
 		cb.open = false
 	}
 	if !cb.open {
-		cb.start, cb.end = levelBucket(t, cb.tf.Duration())
+		cb.start, cb.end = cb.sess.Bucket(t, cb.tf.Duration())
 		cb.bar = levels.Bar{Time: cb.start, Open: p, High: p, Low: p, Close: p, Volume: vol}
 		cb.open = true
 		return done, ok
@@ -81,6 +74,9 @@ type liveSym struct {
 }
 
 type levelsWatcher struct {
+	sess     levels.Session
+	prefix   string // file names: "" for NSE, "us-"
+	tag      string // before every Slack line: "" for NSE, ":us: "
 	cfg      levels.Config
 	dir      string
 	day      market.Date
@@ -170,11 +166,17 @@ func startWatcher(ctx context.Context, kc *kite.Client, c levels.Config, dir, da
 		}
 	}
 	zf, _ := buildAll(syms, prev, c, now)
-	w := &levelsWatcher{cfg: c, dir: dir, day: d, byToken: map[int64]*liveSym{}, client: client, channel: channel, replay: replay}
+	w := &levelsWatcher{sess: levels.NSE, cfg: c, dir: dir, day: d, byToken: map[int64]*liveSym{}, client: client, channel: channel, replay: replay}
+	return w, w.start(syms, zf, now)
+}
+
+// start loads the day's saved alert state and seeds the symbols with zones.
+func (w *levelsWatcher) start(syms []*levelSym, zf zonesFile, now time.Time) error {
+	d, c := w.day, w.cfg
 	w.tracker = levels.NewTracker(d.String())
-	if !replay {
+	if !w.replay {
 		var tr levels.Tracker
-		if ok, err := readJSONFile(filepath.Join(dir, "state.json"), &tr); err == nil && ok && tr.Day == d.String() && tr.States != nil {
+		if ok, err := readJSONFile(filepath.Join(w.dir, w.prefix+"state.json"), &tr); err == nil && ok && tr.Day == d.String() && tr.States != nil {
 			w.tracker = &tr
 		}
 	}
@@ -182,21 +184,21 @@ func startWatcher(ctx context.Context, kc *kite.Client, c levels.Config, dir, da
 		if _, ok := zf[s.Name]; !ok {
 			continue
 		}
-		ls := &liveSym{levelSym: s, ltp: s.In.Last, builders: []*candleBuilder{{tf: c.ConfirmTF}, {tf: levels.TF15m}, {tf: levels.TF1h}}}
+		ls := &liveSym{levelSym: s, ltp: s.In.Last, builders: []*candleBuilder{{sess: w.sess, tf: c.ConfirmTF}, {sess: w.sess, tf: levels.TF15m}, {sess: w.sess, tf: levels.TF1h}}}
 		w.syms = append(w.syms, ls)
 		w.byToken[s.Token] = ls
 		w.tracker.Seed(s.Name, s.Zones, s.ATR, s.In.Last, c)
 	}
 	if len(w.syms) == 0 {
-		return nil, errors.New("no symbol has zones")
+		return errors.New("no symbol has zones")
 	}
-	if !replay {
+	if !w.replay {
 		if err := w.saveZones(now, zf); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	fmt.Printf("levels: watching %d symbols for %s\n", len(w.syms), d)
-	return w, nil
+	fmt.Printf("levels: watching %d %ssymbols for %s\n", len(w.syms), strings.ToUpper(strings.TrimSuffix(w.prefix, "-")+" "), d)
+	return nil
 }
 
 func (w *levelsWatcher) saveZones(now time.Time, zf zonesFile) error {
@@ -206,10 +208,10 @@ func (w *levelsWatcher) saveZones(now time.Time, zf zonesFile) error {
 			zf[s.Name] = zonesEntry{ATR: s.ATR, Last: s.ltp, Zones: s.Zones}
 		}
 	}
-	if err := writeJSONFile(filepath.Join(w.dir, "zones-live-"+w.day.String()+".json"), zf); err != nil {
+	if err := writeJSONFile(filepath.Join(w.dir, w.prefix+"zones-live-"+w.day.String()+".json"), zf); err != nil {
 		return err
 	}
-	return writeZonesCSV(filepath.Join(w.dir, w.day.String()+"-zones-live.csv"), w.day, zf, now)
+	return writeZonesCSV(filepath.Join(w.dir, w.prefix+w.day.String()+"-zones-live.csv"), w.day, zf, now)
 }
 
 func watchLevelsDay(ctx context.Context, c levels.Config, dir, dataDir, symbols string, d market.Date, client *slack.Client, channel string) error {
@@ -302,8 +304,8 @@ func (w *levelsWatcher) onTick(token int64, ltp float64, cumVol int64, now time.
 	if ls == nil || ltp <= 0 {
 		return
 	}
-	d := market.DateOf(now)
-	if now.Before(d.At(9, 15)) || !now.Before(d.At(15, 30)) {
+	d := w.sess.Date(now)
+	if now.Before(w.sess.OpenAt(d)) || !now.Before(w.sess.CloseAt(d)) {
 		return
 	}
 	vol := 0.0
@@ -373,7 +375,7 @@ func (w *levelsWatcher) emit(as []levels.Alert) {
 		if w.replay {
 			price = a.Time.Format("15:04") + " " + price
 		}
-		w.pending = append(w.pending, fmt.Sprintf("%s · %s · score %.0f · %s", head, price, a.Zone.Score, zoneMethods(a.Zone, 4)))
+		w.pending = append(w.pending, fmt.Sprintf("%s%s · %s · score %.0f · %s", w.tag, head, price, a.Zone.Score, zoneMethods(a.Zone, 4)))
 	}
 }
 
@@ -389,7 +391,7 @@ func (w *levelsWatcher) flush(ctx context.Context, now time.Time) {
 	}
 	w.rebuild(now)
 	if len(w.alertCSV) > 0 {
-		name := w.day.String() + "-alerts.csv"
+		name := w.prefix + w.day.String() + "-alerts.csv"
 		if w.replay {
 			name = "replay-" + name
 		}
@@ -411,7 +413,7 @@ func (w *levelsWatcher) flush(ctx context.Context, now time.Time) {
 		w.pending = nil
 	}
 	if w.dirty && !w.replay {
-		if err := writeJSONFile(filepath.Join(w.dir, "state.json"), w.tracker); err != nil {
+		if err := writeJSONFile(filepath.Join(w.dir, w.prefix+"state.json"), w.tracker); err != nil {
 			fmt.Fprintln(os.Stderr, "levels:", err)
 		}
 	}
@@ -449,7 +451,7 @@ func (w *levelsWatcher) rebuild(now time.Time) {
 			changes[ls.Name] = ch
 			for _, x := range ch {
 				if w.cfg.LiveChanges && x.Near(ls.ltp, atr, w.cfg) {
-					w.pending = append(w.pending, changeLine(ls.Name, x))
+					w.pending = append(w.pending, w.tag+changeLine(ls.Name, x))
 				}
 			}
 		}
@@ -460,7 +462,7 @@ func (w *levelsWatcher) rebuild(now time.Time) {
 	if n == 0 {
 		return
 	}
-	name := w.day.String() + "-changes.csv"
+	name := w.prefix + w.day.String() + "-changes.csv"
 	if w.replay {
 		name = "replay-" + name
 	}

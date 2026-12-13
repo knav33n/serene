@@ -88,6 +88,12 @@ const usage = `serene researches and trades Indian index options.
   serene levels watch         [--slack] [--symbols A,B] [--replay DATE]   (long-running on hearth: Kite ticks against the zones, alerts to SLACK_LEVELS_CHANNEL)
   serene levels show SYMBOL   [--min 60] [--fresh]   (a symbol's zones and their score components)
   serene levels pull          [--dest ~/INSIGHTS/levels]   (copy hearth's levels CSVs here; a local timer runs it weekdays 16:00)
+  serene us scan open         [--min-turnover 50] [--min-price 5] [--top 25] [--slack]   (liquid US stocks + SPY/QQQ/IWM/DIA from Alpaca, ALPACA_KEY_ID/ALPACA_SECRET_KEY; hearth 10:02 ET → data/scans/<day>-us-open.csv)
+  serene us scan close        [--peak-pct 0.2] [--min-turnover 50] [--slack]   (hearth 16:20 ET)
+  serene us near52            [--date DATE] [--pct 0.95] [--min-turnover 50] [--slack]   (CSV → data/us/near52, SLACK_NEAR52_CHANNEL; hearth 16:30 ET)
+  serene us levels build      [--top 250] [--symbols A,B] [--slack]   (zones of the most traded US stocks + index ETFs → data/levels/us-<day>-zones.csv; hearth 16:40 ET)
+  serene us levels watch      [--slack] [--poll 5s]   (long-running on hearth: IEX prices against the zones, 09:20–16:05 ET)
+  serene us levels show SYM   [--min 60] [--fresh]
 
   serene fyers probe          [--underlying A,B] [--config configs/fyers.yaml]   (what history Fyers really serves; saves probe.parquet)
   serene fyers lots           (NSE/BSE F&O bhavcopies -> each expiry's lot, strikes and unadjusted price; universe.csv of every F&O stock since 2018)
@@ -187,6 +193,9 @@ func run(ctx context.Context, args []string) error {
 	if len(args) < 2 {
 		fmt.Print(usage)
 		return errors.New("expected a mode and a command")
+	}
+	if args[0] == "us" {
+		return runUS(ctx, args[1:])
 	}
 	cmd, rest := args[0]+" "+args[1], args[2:]
 	switch cmd {

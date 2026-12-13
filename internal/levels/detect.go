@@ -71,7 +71,15 @@ type Input struct {
 	Last     float64     // the price zones are judged against
 	M15, H1  []Bar
 	D        []Bar
-	NoVolume bool // an index: no volume profile
+	NoVolume bool     // an index: no volume profile
+	Session  *Session // nil: NSE
+}
+
+func (in Input) sess() Session {
+	if in.Session != nil {
+		return *in.Session
+	}
+	return NSE
 }
 
 // series returns the bars of a detection timeframe.
@@ -82,11 +90,11 @@ func (in Input) series(tf TF) []Bar {
 	case TF1h:
 		return in.H1
 	case TF4h:
-		return FourHour(in.H1)
+		return in.sess().FourHour(in.H1)
 	case TFD:
 		return in.D
 	case TFW:
-		return Weekly(in.D)
+		return in.sess().Weekly(in.D)
 	}
 	return nil
 }
@@ -95,14 +103,12 @@ func (in Input) series(tf TF) []Bar {
 // extreme a few paise apart share a source.
 func bucket(p, atr float64) int64 { return int64(math.Round(p / (0.1 * atr))) }
 
-func dayOf(t time.Time) string { return t.In(market.IST).Format(time.DateOnly) }
-
-func extremeID(high bool, t time.Time, p, atr float64) string {
+func extremeID(s Session, high bool, t time.Time, p, atr float64) string {
 	k := "L"
 	if high {
 		k = "H"
 	}
-	return fmt.Sprintf("%s%s#%d", k, dayOf(t), bucket(p, atr))
+	return fmt.Sprintf("%s%s#%d", k, s.dayOf(t), bucket(p, atr))
 }
 
 // Detect finds every level within RangeATR daily ATRs of in.Last. It returns
@@ -127,12 +133,12 @@ func Detect(in Input, c Config) (levels []Level, atrD float64, ok bool) {
 		}
 		ss := swings(bars, tf, c.SwingATR[tf]*atr)
 		for _, s := range ss {
-			add(Level{Price: s.price, Method: MSwing, TF: tf, Source: extremeID(s.high, s.time, s.price, atrD),
+			add(Level{Price: s.price, Method: MSwing, TF: tf, Source: extremeID(in.sess(), s.high, s.time, s.price, atrD),
 				Weight: s.amplitude / atr, Time: s.time})
 		}
 		if n := len(ss); n >= 2 {
 			a, b := ss[n-2], ss[n-1]
-			pair := extremeID(a.high, a.time, a.price, atrD) + "-" + extremeID(b.high, b.time, b.price, atrD)
+			pair := extremeID(in.sess(), a.high, a.time, a.price, atrD) + "-" + extremeID(in.sess(), b.high, b.time, b.price, atrD)
 			for _, r := range c.FibRatios {
 				add(Level{Price: b.price - (b.price-a.price)*r, Method: MFib, TF: tf,
 					Source: fmt.Sprintf("fib%g:%s", r, pair), Weight: 1, Time: b.time})
@@ -160,7 +166,7 @@ func volumeLevels(in Input, tf TF, atrD float64, c Config) []Level {
 	var bars []Bar
 	switch tf {
 	case TF15m, TF1h, TF4h:
-		bars = lastSessions(in.M15, n)
+		bars = lastSessions(in.sess(), in.M15, n)
 	default:
 		bars = in.D[max(0, len(in.D)-n):]
 	}
@@ -186,10 +192,10 @@ func volumeLevels(in Input, tf TF, atrD float64, c Config) []Level {
 }
 
 // lastSessions returns the bars of the last n trading days.
-func lastSessions(bars []Bar, n int) []Bar {
+func lastSessions(s Session, bars []Bar, n int) []Bar {
 	days := 0
 	for i := len(bars) - 1; i >= 0; i-- {
-		if i == len(bars)-1 || dayOf(bars[i].Time) != dayOf(bars[i+1].Time) {
+		if i == len(bars)-1 || s.dayOf(bars[i].Time) != s.dayOf(bars[i+1].Time) {
 			days++
 			if days > n {
 				return bars[i+1:]
@@ -230,7 +236,8 @@ func psychLevels(last, atr, rangeATR float64) []Level {
 // week's and month's high and low, and the ATR range around the previous
 // day's and week's close.
 func periodLevels(in Input, atrD float64, c Config) []Level {
-	for0 := in.For.At(0, 0)
+	ss := in.sess()
+	for0 := ss.At(in.For, 0)
 	var out []Level
 	var days []Bar
 	for _, b := range in.D {
@@ -243,9 +250,9 @@ func periodLevels(in Input, atrD float64, c Config) []Level {
 	}
 	pd := days[len(days)-1]
 	out = append(out,
-		Level{Price: pd.High, Method: MPDH, TF: TFD, Source: extremeID(true, pd.Time, pd.High, atrD), Weight: 1, Time: pd.Time},
-		Level{Price: pd.Low, Method: MPDL, TF: TFD, Source: extremeID(false, pd.Time, pd.Low, atrD), Weight: 1, Time: pd.Time},
-		Level{Price: pd.Close, Method: MPDC, TF: TFD, Source: "C" + dayOf(pd.Time), Weight: 1, Time: pd.Time},
+		Level{Price: pd.High, Method: MPDH, TF: TFD, Source: extremeID(ss, true, pd.Time, pd.High, atrD), Weight: 1, Time: pd.Time},
+		Level{Price: pd.Low, Method: MPDL, TF: TFD, Source: extremeID(ss, false, pd.Time, pd.Low, atrD), Weight: 1, Time: pd.Time},
+		Level{Price: pd.Close, Method: MPDC, TF: TFD, Source: "C" + ss.dayOf(pd.Time), Weight: 1, Time: pd.Time},
 		Level{Price: pd.Close + atrD, Method: MATR, TF: TFD, Source: "atrD+", Weight: 1, Time: pd.Time},
 		Level{Price: pd.Close - atrD, Method: MATR, TF: TFD, Source: "atrD-", Weight: 1, Time: pd.Time},
 	)
@@ -263,8 +270,8 @@ func periodLevels(in Input, atrD float64, c Config) []Level {
 		}
 		return best
 	}
-	weeks := Weekly(days)
-	if ws := WeekStart(for0); len(weeks) > 0 {
+	weeks := ss.Weekly(days)
+	if ws := ss.WeekStart(for0); len(weeks) > 0 {
 		w := weeks[len(weeks)-1]
 		if w.Time.Equal(ws) {
 			w = Bar{}
@@ -276,8 +283,8 @@ func periodLevels(in Input, atrD float64, c Config) []Level {
 			end := w.Time.AddDate(0, 0, 7)
 			h, l := extreme(w.Time, end, true), extreme(w.Time, end, false)
 			out = append(out,
-				Level{Price: w.High, Method: MPWH, TF: TFW, Source: extremeID(true, h.Time, w.High, atrD), Weight: 1, Time: h.Time},
-				Level{Price: w.Low, Method: MPWL, TF: TFW, Source: extremeID(false, l.Time, w.Low, atrD), Weight: 1, Time: l.Time})
+				Level{Price: w.High, Method: MPWH, TF: TFW, Source: extremeID(ss, true, h.Time, w.High, atrD), Weight: 1, Time: h.Time},
+				Level{Price: w.Low, Method: MPWL, TF: TFW, Source: extremeID(ss, false, l.Time, w.Low, atrD), Weight: 1, Time: l.Time})
 			if atrW := ATR(weeks[:len(weeks)-boolInt(weeks[len(weeks)-1].Time.Equal(ws))], c.ATRPeriod); !math.IsNaN(atrW) {
 				out = append(out,
 					Level{Price: w.Close + atrW, Method: MATR, TF: TFW, Source: "atrW+", Weight: 1, Time: w.Time},
@@ -285,8 +292,8 @@ func periodLevels(in Input, atrD float64, c Config) []Level {
 			}
 		}
 	}
-	months := Monthly(days)
-	ms := time.Date(in.For.Year, in.For.Month, 1, 0, 0, 0, 0, market.IST)
+	months := ss.Monthly(days)
+	ms := time.Date(in.For.Year, in.For.Month, 1, 0, 0, 0, 0, ss.Loc)
 	for i := len(months) - 1; i >= 0; i-- {
 		m := months[i]
 		if !m.Time.Before(ms) {
@@ -295,8 +302,8 @@ func periodLevels(in Input, atrD float64, c Config) []Level {
 		end := m.Time.AddDate(0, 1, 0)
 		h, l := extreme(m.Time, end, true), extreme(m.Time, end, false)
 		out = append(out,
-			Level{Price: m.High, Method: MPMH, TF: TFW, Source: extremeID(true, h.Time, m.High, atrD), Weight: 1, Time: h.Time},
-			Level{Price: m.Low, Method: MPML, TF: TFW, Source: extremeID(false, l.Time, m.Low, atrD), Weight: 1, Time: l.Time})
+			Level{Price: m.High, Method: MPMH, TF: TFW, Source: extremeID(ss, true, h.Time, m.High, atrD), Weight: 1, Time: h.Time},
+			Level{Price: m.Low, Method: MPML, TF: TFW, Source: extremeID(ss, false, l.Time, m.Low, atrD), Weight: 1, Time: l.Time})
 		break
 	}
 	return out

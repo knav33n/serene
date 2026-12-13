@@ -1,0 +1,12 @@
+[Unit]
+Description=serene us levels build: the next US session's key-level zones to data/levels/us-*, digest of new, changed and invalidated zones to Slack
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene us levels build --slack
+TimeoutStartSec=45min

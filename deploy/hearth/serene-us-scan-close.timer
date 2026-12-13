@@ -1,0 +1,11 @@
+[Unit]
+Description=serene us scan close, 16:20 New York time on weekdays
+
+[Timer]
+# The 16:00 close's bars are out 15 minutes later on a free plan. Not Persistent: a run after
+# the next open would be judged on the wrong day. Holidays exit without posting.
+OnCalendar=Mon..Fri 16:20:00 America/New_York
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

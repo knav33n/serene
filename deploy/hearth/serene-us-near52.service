@@ -1,0 +1,12 @@
+[Unit]
+Description=serene us near52: liquid US stocks within 5% of their 52-week high, CSV to Slack
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene us near52 --slack
+TimeoutStartSec=30min

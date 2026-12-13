@@ -45,7 +45,7 @@ func (tf TF) Duration() time.Duration {
 }
 
 // Bar is a completed candle in rupees. Time is its start; daily and longer
-// bars start at midnight IST of their first day.
+// bars start at midnight of their first day in the session's zone.
 type Bar struct {
 	Time                   time.Time
 	Open, High, Low, Close float64
@@ -78,46 +78,13 @@ func aggregate(bars []Bar, key func(time.Time) time.Time) []Bar {
 	return out
 }
 
-// FourHour builds 4h bars from 1h bars in NSE's two blocks, 09:15–13:15 and
-// 13:15 to the close.
-func FourHour(h1 []Bar) []Bar {
-	return aggregate(h1, func(t time.Time) time.Time {
-		t = t.In(market.IST)
-		d := market.DateOf(t)
-		if t.Hour()*60+t.Minute() < 13*60+15 {
-			return d.At(9, 15)
-		}
-		return d.At(13, 15)
-	})
-}
-
-// Weekly builds weeks (Monday to Sunday) from daily bars.
-func Weekly(d []Bar) []Bar {
-	return aggregate(d, WeekStart)
-}
-
-// Monthly builds calendar months from daily bars.
-func Monthly(d []Bar) []Bar {
-	return aggregate(d, func(t time.Time) time.Time {
-		t = t.In(market.IST)
-		return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, market.IST)
-	})
-}
-
-// WeekStart is midnight IST of the Monday of t's week.
-func WeekStart(t time.Time) time.Time {
-	t = t.In(market.IST)
-	d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, market.IST)
-	return d.AddDate(0, 0, -((int(d.Weekday()) + 6) % 7))
-}
-
-// Daily builds days from intraday bars.
-func Daily(bars []Bar) []Bar {
-	return aggregate(bars, func(t time.Time) time.Time {
-		t = t.In(market.IST)
-		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, market.IST)
-	})
-}
+// FourHour, Daily, Weekly, Monthly and WeekStart are NSE's; Session has
+// them for other markets.
+func FourHour(h1 []Bar) []Bar         { return NSE.FourHour(h1) }
+func Weekly(d []Bar) []Bar            { return NSE.Weekly(d) }
+func Monthly(d []Bar) []Bar           { return NSE.Monthly(d) }
+func WeekStart(t time.Time) time.Time { return NSE.WeekStart(t) }
+func Daily(bars []Bar) []Bar          { return NSE.Daily(bars) }
 
 func toMarket(bars []Bar, tf TF) []market.Bar {
 	out := make([]market.Bar, len(bars))

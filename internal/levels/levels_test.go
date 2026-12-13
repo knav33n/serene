@@ -246,7 +246,7 @@ func TestBuildOnRandomWalk(t *testing.T) {
 		mins := t.Hour()*60 + t.Minute() - (9*60 + 15)
 		return time.Date(t.Year(), t.Month(), t.Day(), 9, 15, 0, 0, market.IST).Add(time.Duration(mins/60) * time.Hour)
 	})
-	in := Input{Symbol: "X", For: market.DateOf(day), Last: p, M15: lastSessions(m15, 60), H1: h1, D: days}
+	in := Input{Symbol: "X", For: market.DateOf(day), Last: p, M15: lastSessions(NSE, m15, 60), H1: h1, D: days}
 	zs, atr, ok := Build(in, c, day)
 	if !ok || atr <= 0 || len(zs) == 0 {
 		t.Fatalf("ok %v atr %v zones %d", ok, atr, len(zs))
@@ -271,4 +271,36 @@ func hasEvent(as []Alert, e Event) bool {
 		}
 	}
 	return false
+}
+
+func TestUSSession(t *testing.T) {
+	et := US.Loc
+	// 30m bars of 2026-07-06 (EDT) from 09:00 (pre-market) to 16:00 (after hours).
+	var m30 []Bar
+	for k := 0; k < 15; k++ {
+		ts := time.Date(2026, 7, 6, 9, 0, 0, 0, et).Add(time.Duration(k) * 30 * time.Minute)
+		m30 = append(m30, Bar{Time: ts, Open: 1, High: float64(k + 2), Low: 1, Close: float64(k + 1), Volume: 10})
+	}
+	h1 := US.Resample(m30, time.Hour)
+	// 09:30, 10:30, …, 14:30 hourly, and 15:30–16:00.
+	if len(h1) != 7 {
+		t.Fatalf("got %d hourly bars, want 7", len(h1))
+	}
+	if h := h1[0].Time.In(et); h.Hour() != 9 || h.Minute() != 30 || h1[0].Volume != 20 {
+		t.Errorf("first hour %v vol %v", h, h1[0].Volume)
+	}
+	if last := h1[6]; last.Volume != 10 || last.Time.In(et).Hour() != 15 {
+		t.Errorf("last hour %v vol %v", last.Time.In(et), last.Volume)
+	}
+	h4 := US.FourHour(h1)
+	if len(h4) != 2 || h4[0].Time.In(et).Hour() != 9 || h4[1].Time.In(et).Hour() != 13 {
+		t.Fatalf("4h bars %v", h4)
+	}
+	// A US session runs past midnight IST; its day is still one ET day.
+	if d := US.Daily(h1); len(d) != 1 || d[0].Time.In(et).Hour() != 0 {
+		t.Fatalf("daily %v", d)
+	}
+	if NSE.Daily(h1)[0].Time.Equal(US.Daily(h1)[0].Time) {
+		t.Error("NSE and US days should start at different instants")
+	}
 }
