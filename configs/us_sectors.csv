@@ -1,0 +1,65 @@
+# GICS sectors for US stocks outside the S&P 500 and 400 that Nasdaq's industry maps wrongly, read by serene us (internal/usstocks).
+# Wins over the SPDR holdings and the industry map. Added by hand 2026-12-13 from the liquid ($50M/day) universe.
+symbol,sector
+BTI,Consumer Staples
+CCJ,Energy
+NXE,Energy
+UEC,Energy
+BHP,Materials
+TS,Energy
+TRP,Energy
+NGG,Utilities
+BIP,Utilities
+MDU,Utilities
+CTRI,Industrials
+FRO,Energy
+DHT,Energy
+INSW,Energy
+GLNG,Energy
+VIK,Consumer Discretionary
+LIND,Consumer Discretionary
+BN,Financials
+BAM,Financials
+DX,Financials
+RITM,Financials
+MARA,Information Technology
+RIOT,Information Technology
+CLSK,Information Technology
+CORZ,Information Technology
+CIFR,Information Technology
+WULF,Information Technology
+HUT,Information Technology
+IREN,Information Technology
+NBIS,Information Technology
+ZM,Information Technology
+TTD,Information Technology
+WIX,Information Technology
+NSIT,Information Technology
+AEHR,Information Technology
+TEM,Health Care
+HNGE,Health Care
+NEO,Health Care
+NTES,Communication Services
+ASTS,Communication Services
+GSAT,Communication Services
+SPHR,Communication Services
+MSGK,Communication Services
+MSGR,Communication Services
+FLUT,Consumer Discretionary
+POOL,Consumer Discretionary
+VAC,Consumer Discretionary
+LYFT,Industrials
+XMTR,Industrials
+AMTM,Industrials
+RELX,Industrials
+TRI,Industrials
+QXO,Industrials
+BLDR,Industrials
+AWI,Industrials
+FSS,Industrials
+ESE,Industrials
+PL,Industrials
+MDA,Industrials
+WU,Financials
+RELY,Financials
+Z,Real Estate

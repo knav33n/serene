@@ -1,5 +1,5 @@
 // Package usstocks is the US side of the stock screens: the list of US
-// common stocks with sector and market cap (Nasdaq's screener), the trading
+// common stocks with market cap (Nasdaq's screener) and GICS sector, the trading
 // calendar (Alpaca's) and the liquid universe drawn from them.
 package usstocks
 
@@ -25,8 +25,8 @@ import (
 type Stock struct {
 	Symbol    string  `json:"symbol"` // Alpaca's form: BRK.B
 	Name      string  `json:"name"`
-	Sector    string  `json:"sector"`
-	Industry  string  `json:"industry"`
+	Sector    string  `json:"sector"`     // GICS's, once Stocks has classified it; Nasdaq's in screener.json
+	Industry  string  `json:"industry"`   // Nasdaq's
 	MarketCap float64 `json:"market_cap"` // dollars
 	Last      float64 `json:"last"`
 	Volume    float64 `json:"volume"` // the last session's
@@ -48,9 +48,29 @@ func CapCategory(mcap float64) string {
 // ScreenerURL lists every stock on NASDAQ, NYSE and NYSE American (no ETFs).
 var ScreenerURL = "https://api.nasdaq.com/api/screener/stocks?tableonly=true&download=true"
 
-// Stocks downloads the stock list, saving it to dir/screener.json; when the
-// download fails it reads the saved copy and says so in warn.
-func Stocks(ctx context.Context, dir string) (stocks []Stock, warn string, err error) {
+// Stocks is the stock list with GICS sectors (see InfoTech). warn says
+// when a download failed and a saved copy was used.
+func Stocks(ctx context.Context, dir string) ([]Stock, string, error) {
+	stocks, warn, err := nasdaqStocks(ctx, dir)
+	if err != nil {
+		return nil, "", err
+	}
+	gics, gwarn, err := gicsSectors(ctx, dir, time.Now())
+	if err != nil {
+		return nil, "", err
+	}
+	over, err := readOverrides(SectorOverrides)
+	if err != nil {
+		return nil, "", err
+	}
+	classify(stocks, over, gics)
+	return stocks, strings.Trim(warn+"; "+gwarn, "; "), nil
+}
+
+// nasdaqStocks downloads the stock list, saving it (with Nasdaq's sectors)
+// to dir/screener.json; when the download fails it reads the saved copy
+// and says so in warn.
+func nasdaqStocks(ctx context.Context, dir string) (stocks []Stock, warn string, err error) {
 	path := filepath.Join(dir, "screener.json")
 	stocks, err = fetchScreener(ctx)
 	if err == nil {

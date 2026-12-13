@@ -21,8 +21,9 @@ import (
 
 // US stocks (user, 2026-12-13): the NSE stock screens run on liquid US
 // stocks too, from Alpaca's free data (SIP bars once 15 minutes old, IEX
-// prices live) and Nasdaq's stock list for sectors and market caps. They
-// post to the same Slack channels as the NSE ones, marked US. Signals only.
+// prices live), Nasdaq's stock list for market caps and GICS sectors (the
+// sector SPDRs' holdings, then Nasdaq's industry; see usstocks). They post to
+// the same Slack channels as the NSE ones, marked US. Signals only.
 //
 //	us scan open   (10:02 ET): open = low/high held 15 min, breakouts + volume shockers so far
 //	us scan close  (16:20 ET): closed at the day's high, breakouts + volume shockers on the day
