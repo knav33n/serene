@@ -1,0 +1,11 @@
+[Unit]
+Description=serene upgrade, Sundays 10:00 IST
+
+[Timer]
+# Markets are shut, so the deploy restarts nothing that matters. A run missed while the machine was
+# off catches up at the next boot; upgrade.sh skips it if that lands in weekday market hours.
+OnCalendar=Sun 10:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

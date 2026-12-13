@@ -1,0 +1,11 @@
+[Unit]
+Description=serene upgrade: Go modules and web packages to latest, tested, committed, pushed, deployed to hearth
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Workspace/serene
+Environment=AWS_PROFILE=iac AWS_REGION=ap-south-1
+ExecStart=%h/Workspace/serene/deploy/upgrade.sh
+TimeoutStartSec=1h

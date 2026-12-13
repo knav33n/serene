@@ -340,6 +340,24 @@ systemctl --user daemon-reload
 systemctl --user enable --now serene-equities.timer
 ```
 
+## Weekly dependency upgrade
+
+`deploy/upgrade.sh` moves the Go modules and the web page's npm packages to
+their latest releases (npm majors included, pinned exactly) in a throwaway
+worktree off `origin/main`, so the checkout's own changes are left alone. If
+the Go build, vet and tests and the web tests and build pass, it commits,
+pushes to main, deploys to hearth, rebuilds `~/.local/bin/serene` and
+fast-forwards the checkout. Success, failure, "nothing new" and an expired AWS
+login all go to `SLACK_ALERT_CHANNEL`. It runs on Sundays at 10:00 IST, and it
+skips a catch-up run that lands in weekday market hours:
+
+```sh
+cp deploy/serene-upgrade.* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now serene-upgrade.timer
+systemctl --user start serene-upgrade   # run it now
+```
+
 ## hearth
 
 `deploy/hearth/` deploys serene to hearth, the shared AWS host from the iac
