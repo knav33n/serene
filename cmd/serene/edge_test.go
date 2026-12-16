@@ -145,3 +145,15 @@ func TestEdgeMCX(t *testing.T) {
 		t.Errorf("a touch of 367: %s at %s err %v", tr.Reason, tr.ClosedAt, err)
 	}
 }
+
+func TestEdgeStopText(t *testing.T) {
+	for _, c := range []struct {
+		t    edgeTrade
+		want string
+	}{{edgeTrade{}, "none"}, {edgeTrade{StopBelow: 900}, "below 900"}, {edgeTrade{StopAbove: 2505, OnFuture: true}, "at or above 2505 (future)"},
+		{edgeTrade{StopAbove: 367, Exchange: market.MCX}, "at or above 367 (future)"}} {
+		if got := c.t.stopText(); got != c.want {
+			t.Errorf("stop %q, want %q", got, c.want)
+		}
+	}
+}

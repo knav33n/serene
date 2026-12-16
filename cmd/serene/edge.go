@@ -44,6 +44,8 @@ type edgeTrade struct {
 	StopBelow float64     `json:"stop_below,omitempty"` // on the stock, any trade below it; 0: the post gives none
 	// StopAbove is the same for a bearish trade: out once it trades there.
 	StopAbove float64 `json:"stop_above,omitempty"`
+	// OnFuture puts an NSE trade's stops on the stock's future instead.
+	OnFuture bool `json:"stop_on_future,omitempty"`
 	// Exchange is MCX for a commodity, whose stops are on its future, or
 	// empty for an NSE stock.
 	Exchange market.Exchange `json:"exchange,omitempty"`
@@ -133,6 +135,8 @@ func runEdge(ctx context.Context, args []string) error {
 	return errors.Join(errs...)
 }
 
+func (t *edgeTrade) stopOnFuture() bool { return t.OnFuture || t.Exchange == market.MCX }
+
 func (t *edgeTrade) legExpiry(l edgeLeg) market.Date {
 	if l.Expiry.IsZero() {
 		return t.Expiry
@@ -169,7 +173,7 @@ func edgeMerge(trades, state []edgeTrade) (map[string]edgeTrade, error) {
 		case !ok:
 		case s.ClosedAt != "":
 			*t = s
-		case s.Stock == t.Stock && s.Exchange == t.Exchange && s.Expiry == t.Expiry && len(s.Legs) == len(t.Legs):
+		case s.Stock == t.Stock && s.Exchange == t.Exchange && s.OnFuture == t.OnFuture && s.Expiry == t.Expiry && len(s.Legs) == len(t.Legs):
 			same := true
 			for k, l := range t.Legs {
 				same = same && l.Strike == s.Legs[k].Strike && l.Right == s.Legs[k].Right && t.legExpiry(l) == s.legExpiry(s.Legs[k])
@@ -218,13 +222,16 @@ func edgePass(ctx context.Context, kc *kite.Client, t *edgeTrade, slip float64, 
 
 func edgeContracts(ctx context.Context, kc *kite.Client, t *edgeTrade) error {
 	var spot int64
-	var opts []kite.Instrument
-	var err error
+	exch := "NFO"
 	if t.Exchange == market.MCX {
-		if opts, err = kc.Instruments(ctx, "MCX"); err != nil {
-			return err
-		}
-		var fut market.Date // the options' underlying: the first future to outlive them
+		exch = "MCX"
+	}
+	opts, err := kc.Instruments(ctx, exch)
+	if err != nil {
+		return err
+	}
+	if t.stopOnFuture() {
+		var fut market.Date // the first future to last as long as the trade
 		for _, i := range opts {
 			if i.Name == t.Stock && i.Type == "FUT" && !i.Expiry.Before(t.Expiry) && (spot == 0 || i.Expiry.Before(fut)) {
 				spot, fut = i.Token, i.Expiry
@@ -239,9 +246,6 @@ func edgeContracts(ctx context.Context, kc *kite.Client, t *edgeTrade) error {
 			if i.Symbol == t.Stock {
 				spot = i.Token
 			}
-		}
-		if opts, err = kc.Instruments(ctx, "NFO"); err != nil {
-			return err
 		}
 	}
 	for k := range t.Legs {
@@ -372,7 +376,7 @@ func (t *edgeTrade) stopText() string {
 	if len(s) == 0 {
 		return "none"
 	}
-	if t.Exchange == market.MCX {
+	if t.stopOnFuture() {
 		return strings.Join(s, " or ") + " (future)"
 	}
 	return strings.Join(s, " or ")
