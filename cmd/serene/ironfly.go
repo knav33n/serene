@@ -26,7 +26,8 @@ import (
 // runs one pass a minute, 09:15–15:30. Everything goes to
 // SLACK_IRONFLY_CHANNEL. State is data/live/ironfly-<day>.json, each pass's
 // option chain is added to data/ironfly/<day>.csv, and each day's two results
-// to reports/paper_ironfly.csv.
+// to reports/paper_ironfly.csv and, a row a spread, the "We Trade" Google
+// Sheet (retried every pass until 15:59).
 func runIronFly(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("paper ironfly", flag.ContinueOnError)
 	useSlack := fs.Bool("slack", false, "post everything to SLACK_IRONFLY_CHANNEL")
@@ -37,8 +38,14 @@ func runIronFly(ctx context.Context, args []string) error {
 	dir := fs.String("dir", "data/ironfly", "chain snapshots")
 	report := fs.String("report", "reports/paper_ironfly.csv", "daily results")
 	costsFile := fs.String("costs", "configs/costs.yaml", "charges schedule")
+	sheet := fs.String("sheet", "1dck-tOjTJOVQTo51pealuxhdoMilxGmrvgCPxQJZZMA", "Google Sheet for each finished day's trades; empty for none")
+	key := fs.String("sheet-key", "secrets/google-sheets.json", "the service account's key file, when .env has no GOOGLE_SHEETS_KEY")
+	syncSheet := fs.Bool("sync-sheet", false, "write every finished day to the sheet and stop")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *syncSheet {
+		return flySheet(ctx, *key, *sheet, *liveDir)
 	}
 	costs, err := cost.Load(*costsFile)
 	if err != nil {
@@ -55,6 +62,9 @@ func runIronFly(ctx context.Context, args []string) error {
 		}
 	}
 	err = ironFlyPass(ctx, client, channel, *check, *liveDir, *dir, *report, costs)
+	if err == nil && !*check && *sheet != "" {
+		err = flySheetOnce(ctx, *key, *sheet, *liveDir)
+	}
 	if !*check {
 		stbtAlertOnce(ctx, client, channel, filepath.Join(*liveDir, "ironfly_alert.json"), "iron fly (paper)", err)
 	}
@@ -69,6 +79,7 @@ type flyDay struct {
 	Symbols  map[string]string `json:"symbols"` // 26000CE → Kite symbol, every strike of the expiry near ATM
 	FutToken int64             `json:"fut_token"`
 	Reported bool              `json:"reported"`
+	Sheeted  bool              `json:"sheeted,omitempty"` // in the Google Sheet
 }
 
 const flyTitle = "*PAPER iron fly*"

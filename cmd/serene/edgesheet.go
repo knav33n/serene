@@ -19,24 +19,28 @@ var (
 	edgeLegHeader = []string{"Leg", "Stock", "Option", "Posted price", "Entry", "Now / exit", "P&L ₹"}
 )
 
-// edgeSheet signs in with GOOGLE_SHEETS_EMAIL and GOOGLE_SHEETS_KEY (hearth's
-// .env) or, without them, the key file.
 func edgeSheet(ctx context.Context, keyFile, id string, trades []edgeTrade) error {
-	if err := auth.LoadDotEnv(".env"); err != nil {
+	c, err := openSheet(ctx, keyFile, id)
+	if err != nil {
 		return err
+	}
+	return c.Upsert(ctx, edgeTables(trades))
+}
+
+// openSheet signs in with GOOGLE_SHEETS_EMAIL and GOOGLE_SHEETS_KEY (hearth's
+// .env) or, without them, the key file.
+func openSheet(ctx context.Context, keyFile, id string) (*gsheet.Client, error) {
+	if err := auth.LoadDotEnv(".env"); err != nil {
+		return nil, err
 	}
 	key := gsheet.Key{Email: os.Getenv("GOOGLE_SHEETS_EMAIL"), Private: os.Getenv("GOOGLE_SHEETS_KEY")}
 	if key.Email == "" || key.Private == "" {
 		var err error
 		if key, err = gsheet.ReadKey(keyFile); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	c, err := gsheet.Open(ctx, key, id)
-	if err != nil {
-		return err
-	}
-	return c.Upsert(ctx, edgeTables(trades))
+	return gsheet.Open(ctx, key, id)
 }
 
 func edgeTables(trades []edgeTrade) []gsheet.Table {
