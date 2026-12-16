@@ -127,7 +127,7 @@ Not built yet:
   serene paper edge           [--trades data/edge/trades.json] [--slip 0.10]   (the WhatsApp "Traders edge" option trades on paper, replayed from Kite 1m bars: out as soon as the stock, or the MCX future, hits the stop, or on expiry day at 15:00, MCX 23:00; every trade and leg goes to the Traders Edge Google Sheet)
   serene paper ironfly        [--slack] [--check] [--replay <day>/chain.csv]   (NIFTY ATM iron fly 09:22–15:00, 2 lots on paper: one book adjusts on a held opening-range break, one never does; one pass a minute, all to SLACK_IRONFLY_CHANNEL)
   serene live stbt            [--slack] [--check] [--only nifty|sensex]   (1DTE ATM straddles, STBT: NIFTY 13:00 W&T −5 / SENSEX 11:00 W&T −10, SL 40% trail 20/10, re-entry at cost; 1 lot each on Zerodha NRML)
-  serene live cloudmom        [--slack] [--check] [--names GOLDM,SILVERM] [--channel C0CGPBDNDB5]   (CloudMomentum aggressive: 1h, long+short, 3/5 vote, swing break, 3×ATR SL order; 1 lot each on Zerodha NRML)
+  serene live cloudmom        [--slack] [--check] [--names GOLDM,SILVERM] [--frames 1h,2h] [--live] [--sheet ID]   (CloudMomentum aggressive: 1h and 2h, long+short, 3/5 vote, swing break, 3×ATR stop; 1 lot each on paper, every trade in a Google Sheet)
   serene research cloudmom    [--data ~/INSIGHTS/fyers/mcx] [--from 2026-01-01] [--to DATE] [--slip-ticks 1]   (replay; matches backtest101's bt-futures run)
   serene live mcx             [--slack] [--check] [--strategies goldm_hmasma_10m,silverm_hmasma_10m] [--min-days 20] [--channel C0CH2BZU202]   (10m HMA34/SMA89 cross, one lot each on Zerodha NRML, from the next cross)
   serene prod paper, serene prod live

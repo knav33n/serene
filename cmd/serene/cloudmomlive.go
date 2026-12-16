@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,16 +26,40 @@ import (
 // cmTagCodes are each commodity's order-tag code.
 var cmTagCodes = map[string]string{"GOLDM": "cg", "SILVERM": "cs"}
 
+// cmFrame is a candle length CloudMomentum trades. Each commodity and frame
+// is its own book: state, paper account and sheet tab.
+type cmFrame struct {
+	Label    string // 1h, 2h
+	Minutes  int
+	Lookback int    // calendar days of minute bars the chart is built from
+	Suffix   string // of state file names; 1h keeps its old, bare ones
+}
+
+var cmFrames = []cmFrame{{"1h", 60, 30, ""}, {"2h", 120, 60, "-2h"}}
+
+func (f cmFrame) params() mcx.CMParams {
+	p := mcx.CloudMomAggressive
+	p.Minutes = f.Minutes
+	return p
+}
+
+// strategy is the name in Slack, reports and state.
+func (f cmFrame) strategy(name string) string {
+	return "cloudmom_" + strings.ToLower(name) + strings.ReplaceAll(f.Suffix, "-", "_")
+}
+
 // runLiveCloudMom trades CloudMomentum (aggressive) with one lot per
-// commodity: on paper by default (orders fill in a live.PaperBook against
+// commodity and timeframe (1h and 2h candles): on paper by default (orders fill in a live.PaperBook against
 // Kite prices, data/live/cloudmom-<NAME>-paper.json), on Zerodha NRML with
 // --live. Paper posts the same messages, marked PAPER. It runs each minute through the MCX session.
-// At each hourly close it rebuilds the 60m chart from Kite minute bars and
+// At each candle close it rebuilds the chart from Kite minute bars and
 // decides: enter on a fresh signal when flat; when holding, exit on a
 // close-based rule or move the trailing stop, a resting SL order. The last
 // candle of the day (23:00) is decided 5 minutes before the close so its
-// order can still trade. State: data/live/cloudmom-<NAME>.json; the first
-// run writes it, and only candles closing after that are traded.
+// order can still trade. State: data/live/cloudmom-<NAME>.json (1h) and
+// cloudmom-<NAME>-2h.json; the first run writes it, and only candles closing
+// after that are traded. With --slack every trade, open or closed, is also
+// kept in the Google Sheet (cloudmomsheet.go).
 func runLiveCloudMom(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("live cloudmom", flag.ContinueOnError)
 	names := fs.String("names", strings.Join(cmNames, ","), "commodities")
@@ -44,7 +69,9 @@ func runLiveCloudMom(ctx context.Context, args []string) error {
 	liveDir := fs.String("live-dir", "data/live", "live state")
 	report := fs.String("report", "", "closed trades (default reports/paper_cloudmom.csv, reports/live_cloudmom.csv with --live)")
 	liveFlag := fs.Bool("live", false, "place real orders on Zerodha instead of paper trading")
-	lookback := fs.Int("lookback", 30, "calendar days of Kite minute bars the chart is built from")
+	frames := fs.String("frames", "", "timeframes (default 1h,2h on paper; 1h with --live)")
+	sheet := fs.String("sheet", "16Lm45KTty6GhDjdU20ZseoTrq4VRJh3P5EdNu4CLR6g", "Google Sheet of every trade, written with --slack; empty for none")
+	sheetKey := fs.String("sheet-key", "secrets/google-sheets.json", "the service account's key file, when .env has no GOOGLE_SHEETS_KEY")
 	buffer := fs.Float64("buffer", 0.003, "how far through the last price an entry/exit LIMIT is priced")
 	stopBuf := fs.Float64("stop-buffer", 0.01, "how far beyond its trigger the stop's limit is priced")
 	check := fs.Bool("check", false, "show each commodity's chart decision, state and position; place nothing")
@@ -53,6 +80,10 @@ func runLiveCloudMom(ctx context.Context, args []string) error {
 	}
 	if *report == "" {
 		*report = map[bool]string{true: "reports/live_cloudmom.csv", false: "reports/paper_cloudmom.csv"}[*liveFlag]
+	}
+	tfs, err := cmParseFrames(*frames, *liveFlag)
+	if err != nil {
+		return err
 	}
 	var client *slack.Client
 	var channel string
@@ -92,17 +123,49 @@ func runLiveCloudMom(ctx context.Context, args []string) error {
 		if cmTagCodes[name] == "" {
 			return fmt.Errorf("CloudMomentum trades only %s", strings.Join(cmNames, ", "))
 		}
-		r := &cmRun{ctx: ctx, kc: kc, ins: ins, costs: costs, client: client, channel: channel, name: name, now: now,
-			liveDir: *liveDir, report: *report, lookback: *lookback, buffer: *buffer, stopBuf: *stopBuf, check: *check, live: *liveFlag}
-		err := r.step()
-		if !*check {
-			alertOnce(ctx, client, channel, filepath.Join(*liveDir, "cloudmom-"+name+"_alert.json"), "serene live cloudmom "+name+" "+r.account(), err)
+		for _, tf := range tfs {
+			r := &cmRun{ctx: ctx, kc: kc, ins: ins, costs: costs, client: client, channel: channel, name: name, tf: tf, now: now,
+				liveDir: *liveDir, report: *report, buffer: *buffer, stopBuf: *stopBuf, check: *check, live: *liveFlag}
+			err := r.step()
+			if !*check {
+				alertOnce(ctx, client, channel, filepath.Join(*liveDir, "cloudmom-"+name+tf.Suffix+"_alert.json"), "serene live cloudmom "+name+" "+tf.Label+" "+r.account(), err)
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s %s: %w", name, tf.Label, err))
+			}
 		}
+	}
+	if *useSlack && !*check && *sheet != "" {
+		err := cmSheetSync(ctx, *sheetKey, *sheet, *liveDir, filepath.Dir(*report), *liveFlag)
+		cmSheetAlert(ctx, client, channel, filepath.Join(*liveDir, "cloudmom-sheet_alert.json"), err)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// cmParseFrames reads --frames. Real orders are 1h only: Zerodha nets both
+// timeframes into one position, which the stop's position check can't split.
+func cmParseFrames(s string, live bool) ([]cmFrame, error) {
+	if s == "" {
+		if live {
+			return cmFrames[:1], nil
+		}
+		return cmFrames, nil
+	}
+	var out []cmFrame
+	for _, l := range strings.Split(s, ",") {
+		i := slices.IndexFunc(cmFrames, func(f cmFrame) bool { return f.Label == strings.TrimSpace(l) })
+		if i < 0 {
+			return nil, fmt.Errorf("CloudMomentum has no %q timeframe (1h, 2h)", l)
+		}
+		if live && cmFrames[i].Minutes != 60 {
+			return nil, errors.New("--live trades only 1h")
+		}
+		out = append(out, cmFrames[i])
+	}
+	return out, nil
 }
 
 // cmMarketDay: MCX trades Monday to Friday; holidays show as no fresh quote.
@@ -121,20 +184,21 @@ func mcxClose(d market.Date) time.Time {
 	return d.At(23, 55)
 }
 
-// cmBoundary is the latest candle close at or before now and the start of
-// the candle it closes. The 23:00 candle closes 5 minutes before the session
-// ends, so its decision can still trade.
-func cmBoundary(now time.Time) (close, start time.Time, ok bool) {
+// cmBoundary is the latest close at or before now of a candle of the given
+// minutes (anchored at 09:00), and that candle's start. The day's last candle
+// closes 5 minutes before the session ends, so its decision can still trade.
+func cmBoundary(now time.Time, minutes int) (close, start time.Time, ok bool) {
 	now = now.In(market.IST)
 	d := market.DateOf(now)
+	open, step := d.At(9, 0), time.Duration(minutes)*time.Minute
 	if pc := mcxClose(d).Add(-5 * time.Minute); !now.Before(pc) {
-		return pc, d.At(23, 0), true
+		return pc, open.Add(pc.Sub(open) / step * step), true
 	}
-	if now.Hour() < 10 {
+	if now.Before(open.Add(step)) {
 		return time.Time{}, time.Time{}, false
 	}
-	b := d.At(now.Hour(), 0)
-	return b, b.Add(-time.Hour), true
+	b := open.Add(now.Sub(open) / step * step)
+	return b, b.Add(-step), true
 }
 
 // cmInstruments is Kite's MCX instrument list, cached for the day.
@@ -161,21 +225,21 @@ func cmInstruments(ctx context.Context, kc *kite.Client, dir string, now time.Ti
 }
 
 type cmRun struct {
-	ctx      context.Context
-	kc       *kite.Client
-	ins      []kite.Instrument
-	costs    *cost.Schedule
-	client   *slack.Client
-	channel  string
-	name     string
-	now      time.Time
-	liveDir  string
-	report   string
-	lookback int
-	buffer   float64
-	stopBuf  float64
-	check    bool
-	live     bool // real orders on Zerodha; otherwise paper
+	ctx     context.Context
+	kc      *kite.Client
+	ins     []kite.Instrument
+	costs   *cost.Schedule
+	client  *slack.Client
+	channel string
+	name    string
+	tf      cmFrame
+	now     time.Time
+	liveDir string
+	report  string
+	buffer  float64
+	stopBuf float64
+	check   bool
+	live    bool // real orders on Zerodha; otherwise paper
 
 	futs  []kite.Instrument // nearest expiry first
 	syms  map[string]string // key → Kite symbol
@@ -209,8 +273,8 @@ func (r *cmRun) note(format string, a ...any) {
 func (r *cmRun) step() (rerr error) {
 	name, now := r.name, r.now
 	spec := mcx.Specs[name]
-	strat := "cloudmom_" + strings.ToLower(name)
-	path := filepath.Join(r.liveDir, "cloudmom-"+name+".json")
+	strat := r.tf.strategy(name)
+	path := filepath.Join(r.liveDir, "cloudmom-"+name+r.tf.Suffix+".json")
 	var st live.CMState
 	ok, err := readJSONFile(path, &st)
 	if err != nil {
@@ -252,7 +316,7 @@ func (r *cmRun) step() (rerr error) {
 	}
 
 	var b live.Broker = &live.Zerodha{C: r.kc, Symbols: r.syms, Exchange: "MCX", Product: "NRML"}
-	paperPath := filepath.Join(r.liveDir, "cloudmom-"+name+"-paper.json")
+	paperPath := filepath.Join(r.liveDir, "cloudmom-"+name+r.tf.Suffix+"-paper.json")
 	var book live.PaperBook
 	if !r.live {
 		if _, err := readJSONFile(paperPath, &book); err != nil {
@@ -324,7 +388,7 @@ func (r *cmRun) step() (rerr error) {
 	}
 
 	// 2. A candle that just closed.
-	if cl, start, ok := cmBoundary(now); ok && start.After(st.LastCandle) && cl.After(st.Since) && now.Sub(cl) < 15*time.Minute && st.Halted == "" {
+	if cl, start, ok := cmBoundary(now, r.tf.Minutes); ok && start.After(st.LastCandle) && cl.After(st.Since) && now.Sub(cl) < 15*time.Minute && st.Halted == "" {
 		if err := r.decide(&st, sigKey, cl, start); err != nil {
 			return err
 		}
@@ -429,12 +493,12 @@ func (r *cmRun) contracts(cl time.Time, extra string, from market.Date) (*mcx.CM
 			}
 		}
 	}
-	return mcx.NewCMContracts(mcx.CMResample(bars, mcx.CloudMomAggressive.Minutes), mcx.CloudMomAggressive), lastBar, nil
+	return mcx.NewCMContracts(mcx.CMResample(bars, r.tf.Minutes), r.tf.params()), lastBar, nil
 }
 
 // decide acts on the candle [start, cl).
 func (r *cmRun) decide(st *live.CMState, sigKey string, cl, start time.Time) error {
-	p := mcx.CloudMomAggressive
+	p := r.tf.params()
 	held := sideOf(st.Qty)
 	flat := held == 0 && st.Order == nil && st.Want == 0
 	holding := held != 0 && st.Order == nil && st.Want == held
@@ -449,7 +513,7 @@ func (r *cmRun) decide(st *live.CMState, sigKey string, cl, start time.Time) err
 			return fmt.Errorf("held contract %s is not in Kite's list", key)
 		}
 	}
-	from := market.DateOf(r.now.In(market.IST)).AddDays(-r.lookback)
+	from := market.DateOf(r.now.In(market.IST)).AddDays(-r.tf.Lookback)
 	if holding && !st.EntryCandle.IsZero() {
 		if e := market.DateOf(st.EntryCandle).AddDays(-5); e.Before(from) {
 			from = e
@@ -556,8 +620,11 @@ func (r *cmRun) post(strat string, spec mcx.Spec, st *live.CMState) {
 	for _, e := range r.evs {
 		text := e.Text
 		if f := e.Fill; f != nil {
+			if f.Close && f.Why == "flat" && st.Reason != "" {
+				f.Why = st.Reason // StepMCX only knows it was told to be flat
+			}
 			text = mcxFillText(strat, r.syms[f.Key], spec, r.costs, f, r.report, r.fillLabel())
-			if f.Close {
+			if f.Close && f.Why != st.Reason {
 				text += " · " + st.Reason
 			}
 		} else if strings.Contains(text, "halted") && r.client != nil {
@@ -576,9 +643,9 @@ func (r *cmRun) post(strat string, spec mcx.Spec, st *live.CMState) {
 // show is --check: the chart's view of the last closed candle, the state and
 // the Zerodha position. Nothing is placed or saved.
 func (r *cmRun) show(st *live.CMState, b live.Broker, sigKey string) error {
-	p := mcx.CloudMomAggressive
+	p := r.tf.params()
 	cl := r.now
-	from := market.DateOf(r.now.In(market.IST)).AddDays(-r.lookback)
+	from := market.DateOf(r.now.In(market.IST)).AddDays(-r.tf.Lookback)
 	extra := sigKey
 	if st.Key != "" && r.byKey[sigKey].Expiry.Before(r.byKey[st.Key].Expiry) {
 		extra = st.Key
@@ -589,7 +656,7 @@ func (r *cmRun) show(st *live.CMState, b live.Broker, sigKey string) error {
 	}
 	sig := mcx.Analyse(cs.Chain(""), p)
 	n := sig.Ch.Len()
-	fmt.Printf("%s: signal contract %s (%s), chart %d candles from %s\n", r.name, sigKey, r.syms[sigKey], n, sig.Ch.T[0].Format("2006-01-02"))
+	fmt.Printf("%s %s: signal contract %s (%s), chart %d candles from %s\n", r.name, r.tf.Label, sigKey, r.syms[sigKey], n, sig.Ch.T[0].Format("2006-01-02"))
 	for j := max(0, n-6); j < n; j++ {
 		fmt.Printf("  %s %s close %.0f trend %+d [%s] swing hi %.0f lo %.0f ATR %.0f entry %+d\n", sig.Ch.T[j].Format("01-02 15:04"),
 			sig.Ch.Key[j], sig.Ch.C[j], sig.Trend[j], readingsText(sig, j), sig.SwHi[j], sig.SwLo[j], sig.ATR[j], sig.EntryAt(j))

@@ -20,18 +20,25 @@ func TestCMBoundary(t *testing.T) {
 	d := market.Date{Year: 2026, Month: time.November, Day: 30}
 	for _, c := range []struct {
 		at          time.Time
+		min         int
 		close, from string
 		ok          bool
 	}{
-		{d.At(9, 30), "", "", false},
-		{d.At(10, 0).Add(20 * time.Second), "10:00", "09:00", true},
-		{d.At(15, 42), "15:00", "14:00", true},
-		{d.At(23, 10), "23:00", "22:00", true},
-		{d.At(23, 50).Add(20 * time.Second), "23:50", "23:00", true}, // the short last candle, 5 min before 23:55
+		{d.At(9, 30), 60, "", "", false},
+		{d.At(10, 0).Add(20 * time.Second), 60, "10:00", "09:00", true},
+		{d.At(15, 42), 60, "15:00", "14:00", true},
+		{d.At(23, 10), 60, "23:00", "22:00", true},
+		{d.At(23, 50).Add(20 * time.Second), 60, "23:50", "23:00", true}, // the short last candle, 5 min before 23:55
+		{d.At(10, 59), 120, "", "", false},
+		{d.At(11, 0).Add(20 * time.Second), 120, "11:00", "09:00", true},
+		{d.At(12, 30), 120, "11:00", "09:00", true},
+		{d.At(23, 10), 120, "23:00", "21:00", true},
+		{d.At(23, 50).Add(20 * time.Second), 120, "23:50", "23:00", true},
+		{market.Date{Year: 2026, Month: time.July, Day: 1}.At(23, 25), 120, "23:25", "23:00", true}, // US DST
 	} {
-		cl, st, ok := cmBoundary(c.at)
+		cl, st, ok := cmBoundary(c.at, c.min)
 		if ok != c.ok || ok && (cl.Format("15:04") != c.close || st.Format("15:04") != c.from) {
-			t.Errorf("%s: %s %s %v", c.at.Format("15:04"), cl.Format("15:04"), st.Format("15:04"), ok)
+			t.Errorf("%s %dm: %s %s %v", c.at.Format("15:04"), c.min, cl.Format("15:04"), st.Format("15:04"), ok)
 		}
 	}
 }

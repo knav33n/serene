@@ -207,6 +207,9 @@ func (c *Client) upsert(ctx context.Context, t Table) error {
 		}
 		row(n, r)
 	}
+	if len(data) == 0 {
+		return nil
+	}
 	// RAW: text stays text and can't turn into a formula
 	if err := c.call(ctx, "POST", "/values:batchUpdate", map[string]any{"valueInputOption": "RAW", "data": data}, nil); err != nil || len(have) > 0 {
 		return err
