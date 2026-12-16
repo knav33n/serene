@@ -47,12 +47,19 @@ func edgeTables(trades []edgeTrade) []gsheet.Table {
 			continue
 		}
 		var legs []string
+		expiry := t.Expiry.String()
 		for k, l := range t.Legs {
 			side, n := "Buy", l.Lots
 			if n < 0 {
 				side, n = "Sell", -n
 			}
 			name := fmt.Sprintf("%s %d × %g %s", side, n, l.Strike, l.Right)
+			if x := t.legExpiry(l); x != t.Expiry {
+				name += " " + x.At(0, 0).Format("2 Jan")
+				if !strings.Contains(expiry, x.String()) {
+					expiry += ", " + x.String()
+				}
+			}
 			legs = append(legs, name)
 			now := l.Last
 			if t.ClosedAt != "" {
@@ -66,6 +73,9 @@ func edgeTables(trades []edgeTrade) []gsheet.Table {
 				math.Round(l.Entry*100) / 100, math.Round(now*100) / 100, math.Round(l.Gross)})
 		}
 		loss, profit := edgePayoff(t)
+		if t.MaxLoss != 0 {
+			loss, profit = -t.MaxLoss, t.MaxProfit
+		}
 		limit := func(v float64) any {
 			if math.IsInf(v, 0) {
 				return "unlimited"
@@ -79,8 +89,8 @@ func edgeTables(trades []edgeTrade) []gsheet.Table {
 		case "expiry":
 			status = "Closed at expiry"
 		}
-		tt.Rows = append(tt.Rows, []any{t.ID, t.Entry, t.Stock, strings.Join(legs, ", "), t.Expiry.String(),
-			limit(loss), limit(profit), fmt.Sprintf("Below %g", t.StopBelow), status, math.Round(t.Net), t.ClosedAt, t.Why})
+		tt.Rows = append(tt.Rows, []any{t.ID, t.Entry, t.Stock, strings.Join(legs, ", "), expiry,
+			limit(loss), limit(profit), strings.ToUpper(t.stopText()[:1]) + t.stopText()[1:], status, math.Round(t.Net), t.ClosedAt, t.Why})
 	}
 	return []gsheet.Table{tt, lt}
 }

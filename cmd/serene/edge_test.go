@@ -95,3 +95,25 @@ func TestEdgeMerge(t *testing.T) {
 		t.Error("a repeated id passed")
 	}
 }
+
+func TestEdgeCalendar(t *testing.T) {
+	near, far := market.Date{Year: 2026, Month: 12, Day: 29}, market.Date{Year: 2027, Month: 1, Day: 25}
+	start := near.At(14, 58)
+	tr, spot, legs := edgeFixture(near, []float64{500, 1, 515, 516}, [][]float64{{20, 20, 18, 17}, {1, 1, 1, 1}, {1, 1, 1, 1}}, start)
+	tr.ID, tr.StopBelow, tr.Legs[0].Expiry = "1", 0, far
+	if _, err := edgeMerge([]edgeTrade{*tr}, nil); err == nil {
+		t.Error("two expiries without the post's max loss and profit passed")
+	}
+	tr.MaxLoss, tr.MaxProfit = 100, 200
+	if _, err := edgeMerge([]edgeTrade{*tr}, nil); err != nil {
+		t.Error(err)
+	}
+	// no stop: nothing closes it before 15:00 on the near expiry, the far leg too
+	if err := edgeReplay(tr, start, spot, legs, 0.1, cost.Zero()); err != nil || tr.Reason != "expiry" || tr.ClosedAt != "2026-12-29 15:00" {
+		t.Errorf("closed %s at %s err %v", tr.Reason, tr.ClosedAt, err)
+	}
+	row := edgeTables([]edgeTrade{*tr})[0].Rows[0]
+	if row[4] != "2026-12-29, 2027-01-25" || row[5] != -100.0 || row[6] != 200.0 || row[7] != "None" {
+		t.Errorf("sheet row %v", row)
+	}
+}

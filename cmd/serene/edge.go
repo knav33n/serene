@@ -20,12 +20,14 @@ type edgeLeg struct {
 	Right  string  `json:"right"`
 	Lots   int64   `json:"lots"`             // negative = sold
 	Posted float64 `json:"posted,omitempty"` // price in the post
-	Symbol string  `json:"symbol,omitempty"`
-	Token  int64   `json:"token,omitempty"`
-	Entry  float64 `json:"entry,omitempty"` // after slippage
-	Last   float64 `json:"last,omitempty"`
-	Exit   float64 `json:"exit,omitempty"` // after slippage
-	Gross  float64 `json:"gross"`
+	// Expiry is for a leg that outlives the trade's own (a calendar).
+	Expiry market.Date `json:"expiry,omitzero"`
+	Symbol string      `json:"symbol,omitempty"`
+	Token  int64       `json:"token,omitempty"`
+	Entry  float64     `json:"entry,omitempty"` // after slippage
+	Last   float64     `json:"last,omitempty"`
+	Exit   float64     `json:"exit,omitempty"` // after slippage
+	Gross  float64     `json:"gross"`
 }
 
 // edgeTrade is a posted trade and what its paper version has done. The trades
@@ -36,10 +38,14 @@ type edgeTrade struct {
 	Why    string `json:"why"`
 
 	Stock     string      `json:"stock"`
-	Entry     string      `json:"entry"` // 2026-12-16 10:11
-	Expiry    market.Date `json:"expiry"`
-	StopBelow float64     `json:"stop_below"` // on the stock, any trade below it
-	Legs      []edgeLeg   `json:"legs"`
+	Entry     string      `json:"entry"`                // 2026-12-16 10:11
+	Expiry    market.Date `json:"expiry"`               // the nearest, when the whole trade is closed
+	StopBelow float64     `json:"stop_below,omitempty"` // on the stock, any trade below it; 0: the post gives none
+	// The post's figures, for a trade over several expiries: what it can make
+	// or lose by the first one depends on what the later legs are worth then.
+	MaxLoss   float64   `json:"max_loss,omitempty"`
+	MaxProfit float64   `json:"max_profit,omitempty"`
+	Legs      []edgeLeg `json:"legs"`
 
 	SpotToken int64   `json:"spot_token,omitempty"`
 	LotSize   int64   `json:"lot_size,omitempty"`
@@ -112,6 +118,13 @@ func runEdge(ctx context.Context, args []string) error {
 	return errors.Join(errs...)
 }
 
+func (t *edgeTrade) legExpiry(l edgeLeg) market.Date {
+	if l.Expiry.IsZero() {
+		return t.Expiry
+	}
+	return l.Expiry
+}
+
 // edgeMerge finishes trades from the saved state, by ID: a closed trade is
 // final, and an open one, replayed from its entry each pass, needs only its
 // contracts looked up once. It returns the state by ID.
@@ -122,10 +135,17 @@ func edgeMerge(trades, state []edgeTrade) (map[string]edgeTrade, error) {
 	}
 	for i := range trades {
 		t := &trades[i]
-		if t.ID == "" || seen[t.ID] || len(t.Legs) == 0 || t.StopBelow <= 0 || t.Expiry.IsZero() {
-			return nil, fmt.Errorf("trade %d (%s) needs its own id, legs, an expiry and a stop", i+1, t.Stock)
+		if t.ID == "" || seen[t.ID] || len(t.Legs) == 0 || t.Expiry.IsZero() {
+			return nil, fmt.Errorf("trade %d (%s) needs its own id, legs and an expiry", i+1, t.Stock)
 		}
 		seen[t.ID] = true
+		for _, l := range t.Legs {
+			if x := t.legExpiry(l); x.Before(t.Expiry) {
+				return nil, fmt.Errorf("trade %s has a leg expiring %s, before the trade's %s", t.ID, x, t.Expiry)
+			} else if x != t.Expiry && (t.MaxLoss == 0 || t.MaxProfit == 0) {
+				return nil, fmt.Errorf("trade %s has several expiries, so it needs the post's max_loss and max_profit", t.ID)
+			}
+		}
 		s, ok := old[t.ID]
 		switch {
 		case !ok:
@@ -134,7 +154,7 @@ func edgeMerge(trades, state []edgeTrade) (map[string]edgeTrade, error) {
 		case s.Stock == t.Stock && s.Expiry == t.Expiry && len(s.Legs) == len(t.Legs):
 			same := true
 			for k, l := range t.Legs {
-				same = same && l.Strike == s.Legs[k].Strike && l.Right == s.Legs[k].Right
+				same = same && l.Strike == s.Legs[k].Strike && l.Right == s.Legs[k].Right && t.legExpiry(l) == s.legExpiry(s.Legs[k])
 			}
 			if same {
 				t.SpotToken, t.LotSize = s.SpotToken, s.LotSize
@@ -196,12 +216,12 @@ func edgeContracts(ctx context.Context, kc *kite.Client, t *edgeTrade) error {
 	for k := range t.Legs {
 		l := &t.Legs[k]
 		for _, i := range nfo {
-			if i.Name == t.Stock && i.Expiry == t.Expiry && i.Strike == l.Strike && i.Type == l.Right {
+			if i.Name == t.Stock && i.Expiry == t.legExpiry(*l) && i.Strike == l.Strike && i.Type == l.Right {
 				l.Symbol, l.Token, t.LotSize = i.Symbol, i.Token, i.LotSize
 			}
 		}
 		if l.Token == 0 {
-			return fmt.Errorf("kite lists no %s %g %s", t.Expiry, l.Strike, l.Right)
+			return fmt.Errorf("kite lists no %s %g %s", t.legExpiry(*l), l.Strike, l.Right)
 		}
 	}
 	if spot == 0 {
@@ -212,7 +232,7 @@ func edgeContracts(ctx context.Context, kc *kite.Client, t *edgeTrade) error {
 }
 
 // edgeReplay fills the legs at the close of the entry minute, then closes
-// them in the first minute the stock trades below the stop (at that minute's
+// them in the first minute the stock trades below the stop, if any (at that minute's
 // close), or at 15:00 on expiry day (stock options settle by delivery, so it never holds past that).
 func edgeReplay(t *edgeTrade, entry time.Time, spot []kite.Candle, legs [][]kite.Candle, slip float64, costs *cost.Schedule) error {
 	at := make([]int, len(legs)) // bars used so far
@@ -237,7 +257,7 @@ func edgeReplay(t *edgeTrade, entry time.Time, spot []kite.Candle, legs [][]kite
 		if lots < 0 {
 			side, lots = market.Sell, -lots
 		}
-		c, err := costs.Charges(market.Fill{Instrument: market.Option(market.NFO, t.Stock, t.Expiry, market.Rupees(l.Strike), market.Right(l.Right), t.LotSize),
+		c, err := costs.Charges(market.Fill{Instrument: market.Option(market.NFO, t.Stock, t.legExpiry(l), market.Rupees(l.Strike), market.Right(l.Right), t.LotSize),
 			Side: side, Qty: lots * t.LotSize, Price: market.Rupees(px), Time: when, Kind: market.Traded})
 		return c.Rupees(), err
 	}
@@ -301,14 +321,21 @@ func edgeReplay(t *edgeTrade, entry time.Time, spot []kite.Candle, legs [][]kite
 	return nil
 }
 
+func (t *edgeTrade) stopText() string {
+	if t.StopBelow == 0 {
+		return "none"
+	}
+	return fmt.Sprintf("below %g", t.StopBelow)
+}
+
 func edgeText(t *edgeTrade) string {
 	var b strings.Builder
 	state := "OPEN, as if closed " + t.MarkedAt
 	if t.ClosedAt != "" {
 		state = "CLOSED " + t.ClosedAt + " (" + t.Reason + ")"
 	}
-	fmt.Fprintf(&b, "PAPER %s %s: %s\n  stock %.2f, stop below %g, net ₹%.0f (gross ₹%.0f, charges ₹%.0f), worst ₹%.0f, best ₹%.0f",
-		t.Stock, t.Expiry, state, t.Spot, t.StopBelow, t.Net, t.Gross, t.Charges, t.Worst, t.Best)
+	fmt.Fprintf(&b, "PAPER %s %s: %s\n  stock %.2f, stop %s, net ₹%.0f (gross ₹%.0f, charges ₹%.0f), worst ₹%.0f, best ₹%.0f",
+		t.Stock, t.Expiry, state, t.Spot, t.stopText(), t.Net, t.Gross, t.Charges, t.Worst, t.Best)
 	for _, l := range t.Legs {
 		fmt.Fprintf(&b, "\n  %+d %g %s in %.2f last %.2f", l.Lots, l.Strike, l.Right, l.Entry, l.Last)
 	}

@@ -4,8 +4,8 @@
 set -euo pipefail
 export AWS_PROFILE=${AWS_PROFILE:-iac} AWS_REGION=${AWS_REGION:-ap-south-1}
 file=${1:-$HOME/INSIGHTS/traders-edge/trades.json}
-jq -e 'type == "array" and length > 0 and all(.[]; .id and .stock and .entry and .expiry and .stop_below and (.legs | length > 0))' "$file" > /dev/null ||
-  { echo "$file: every trade needs id, stock, entry, expiry, stop_below and legs" >&2; exit 1; }
+jq -e 'type == "array" and length > 0 and all(.[]; .id and .stock and .entry and .expiry and (.legs | length > 0))' "$file" > /dev/null ||
+  { echo "$file: every trade needs id, stock, entry, expiry and legs" >&2; exit 1; }
 b64=$(jq -c . "$file" | base64 -w0)
 
 instance=$(aws ec2 describe-instances --filters Name=tag:Name,Values=hearth Name=instance-state-name,Values=running \
