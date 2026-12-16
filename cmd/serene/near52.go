@@ -281,25 +281,34 @@ func loadSectors(ctx context.Context, dir string) (map[string]string, error) {
 	return out, nil
 }
 
-// companyNames maps symbols to company names, from NSE's list of equities or
-// its last saved copy. A list without names is still worth having, so a
-// failure only logs.
+// nameLists are NSE's lists of every main-board and SME stock, with full names.
+var nameLists = []struct{ url, header string }{
+	{"https://nsearchives.nseindia.com/emerge/corporates/content/SME_EQUITY_L.csv", "SYMBOL,NAME_OF_COMPANY"},
+	{"https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv", "SYMBOL,NAME OF COMPANY"},
+}
+
+// companyNames maps symbols to company names, from NSE's lists or their last
+// saved copies. The stocks are still worth having without names, so a failure
+// only logs.
 func companyNames(ctx context.Context, dir string) map[string]string {
-	path := filepath.Join(dir, "sectors", "EQUITY_L.csv")
-	body, err := httpGet(ctx, "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv")
-	if err == nil && bytes.HasPrefix(body, []byte("SYMBOL,NAME OF COMPANY")) {
-		if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
-			err = os.WriteFile(path, body, 0o644)
-		}
-	} else if err == nil {
-		err = errors.New("not the list of equities")
-	}
-	if err != nil {
-		marketLog("company names: download failed (%v), using the saved copy", err)
-	}
 	out := map[string]string{}
-	if err := readSectorCSV(path, 0, 1, out); err != nil {
-		marketLog("company names: %v", err)
+	for _, l := range nameLists {
+		path := filepath.Join(dir, "sectors", filepath.Base(l.url))
+		body, err := httpGet(ctx, l.url)
+		if err == nil && !bytes.HasPrefix(body, []byte(l.header)) {
+			err = errors.New("not the list of stocks")
+		}
+		if err == nil {
+			if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+				err = os.WriteFile(path, body, 0o644)
+			}
+		}
+		if err != nil {
+			marketLog("company names: %s: %v, using the saved copy", filepath.Base(path), err)
+		}
+		if err := readSectorCSV(path, 0, 1, out); err != nil {
+			marketLog("company names: %v", err)
+		}
 	}
 	for s, n := range out {
 		if i := len(n) - len(" Limited"); i > 0 && strings.EqualFold(n[i:], " Limited") {
