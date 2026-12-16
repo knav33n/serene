@@ -1,10 +1,10 @@
 [Unit]
-Description=serene paper edge, every 5 minutes through the trading day
+Description=serene paper edge, every 5 minutes through the NSE and MCX trading day
 
 [Timer]
 # Each pass replays the open trades from their entry on Kite's 1m bars, so one
 # missed (no Zerodha login yet) is caught up by the next.
-OnCalendar=Mon..Fri *-*-* 09..15:01/5:00 Asia/Kolkata
+OnCalendar=Mon..Fri *-*-* 09..23:01/5:00 Asia/Kolkata
 Persistent=true
 
 [Install]

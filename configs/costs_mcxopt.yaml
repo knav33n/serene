@@ -1,0 +1,13 @@
+# Charges for MCX non-agri commodity options on Zerodha, on the premium.
+# Percentages are as quoted: 0.05 = 0.05%. stt_sell_pct carries CTT.
+#
+# Source, checked 2026-12-16: https://zerodha.com/charges/ (Commodity options)
+periods:
+  - from: "2026-12-01"
+    brokerage_per_order: 20
+    stt_sell_pct: 0.05
+    stt_exercise_pct: 0
+    exchange_pct: {MCX: 0.0418}
+    sebi_pct: 0.0001
+    stamp_buy_pct: 0.003
+    gst_pct: 18

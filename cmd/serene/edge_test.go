@@ -117,3 +117,31 @@ func TestEdgeCalendar(t *testing.T) {
 		t.Errorf("sheet row %v", row)
 	}
 }
+
+func TestEdgeMCX(t *testing.T) {
+	exp := market.Date{Year: 2026, Month: 12, Day: 23}
+	costs, err := cost.Load("../../configs/costs_mcxopt.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := exp.At(14, 58)
+	mk := func() (*edgeTrade, []kite.Candle, [][]kite.Candle) {
+		tr, spot, legs := edgeFixture(exp, []float64{363, 364, 365, 366}, [][]float64{{15, 15, 14, 13}, {7, 7, 7, 6}}, start)
+		for i := range spot {
+			spot[i].High = spot[i].Close
+		}
+		tr.Exchange, tr.StopBelow, tr.StopAbove, tr.LotSize = market.MCX, 0, 367, 250
+		tr.Legs = []edgeLeg{{Strike: 360, Right: "PE", Lots: 1}, {Strike: 340, Right: "PE", Lots: -1}}
+		return tr, spot, legs
+	}
+	// its expiry day runs past 15:00
+	tr, spot, legs := mk()
+	if err := edgeReplay(tr, start, spot, legs, 0.1, costs); err != nil || tr.ClosedAt != "" || tr.Charges < 94 || tr.Charges > 110 {
+		t.Errorf("closed %q, charges %.2f, err %v; want open and four ₹20 orders plus GST", tr.ClosedAt, tr.Charges, err)
+	}
+	tr, spot, legs = mk()
+	spot[2].High = 367
+	if err := edgeReplay(tr, start, spot, legs, 0.1, costs); err != nil || tr.Reason != "stop" || tr.ClosedAt != "2026-12-23 15:00" {
+		t.Errorf("a touch of 367: %s at %s err %v", tr.Reason, tr.ClosedAt, err)
+	}
+}
