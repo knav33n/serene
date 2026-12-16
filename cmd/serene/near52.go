@@ -31,15 +31,17 @@ var sectorLists = []string{"ind_niftytotalmarket_list.csv", "ind_niftymicrocap25
 const sectorOverrides = "configs/sectors.csv" // for stocks outside both lists
 
 // runEquitiesNear52 lists the stocks that closed within 5% of their 52-week
-// high, with sector and SEBI market-cap category, as a CSV posted to Slack.
+// high, with sector and SEBI market-cap category, as a CSV, and adds the
+// leading sectors to the MSTRM India Google Sheet.
 func runEquitiesNear52(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("equities near52", flag.ContinueOnError)
 	dir := fs.String("data", "data/equities", "data directory")
 	date := fs.String("date", "", "trading day, default today (the last trading day before 17:00 IST)")
 	frac := fs.Float64("pct", 0.95, "close at least this fraction of the 52-week high")
 	minVol := fs.Int64("min-volume", 10000, "volume above this on every trading day of the year")
-	useSlack := fs.Bool("slack", false, "post the CSV to SLACK_NEAR52_CHANNEL, failures to SLACK_ALERT_CHANNEL")
+	useSlack := fs.Bool("slack", false, "write the sheet, failures to SLACK_ALERT_CHANNEL")
 	prune := fs.Bool("prune", false, "after the run, delete the price files of years before last year and CSVs over 30 days old (for hearth's small disk)")
+	sheet := daySheetFlags(fs, mstrmIndiaSheet)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -65,13 +67,13 @@ func runEquitiesNear52(ctx context.Context, args []string) error {
 	}
 	var client *slack.Client
 	var channel string
-	if *useSlack {
+	if *useSlack && !*sheet.only {
 		var err error
 		if client, channel, err = openSlackChannel(ctx, "SLACK_NEAR52_CHANNEL"); err != nil {
 			return err
 		}
 	}
-	path, summary, err := near52(ctx, *dir, d, *frac, *minVol)
+	path, summary, leading, err := near52(ctx, *dir, d, *frac, *minVol)
 	if err != nil {
 		if client != nil {
 			postAlert(ctx, client, channel, fmt.Sprintf(":x: *serene equities near52 failed:* %v", err))
@@ -85,45 +87,51 @@ func runEquitiesNear52(ctx context.Context, args []string) error {
 			fmt.Fprintln(os.Stderr, "serene: prune:", err)
 		}
 	}
+	if *sheet.only {
+		return sheet.write(ctx, sectorTables(d, leading))
+	}
 	if client == nil {
 		return nil
 	}
-	return client.Upload(ctx, channel, summary, []slack.File{{Path: path, Title: filepath.Base(path)}})
+	if err = sheet.write(ctx, sectorTables(d, leading)); err != nil {
+		postAlert(ctx, client, channel, fmt.Sprintf(":x: *serene equities near52: %s isn't in the sheet:* %v", d, err))
+	}
+	return err
 }
 
-func near52(ctx context.Context, dir string, d market.Date, frac float64, minVol int64) (path, summary string, err error) {
+func near52(ctx context.Context, dir string, d market.Date, frac float64, minVol int64) (path, summary, leading string, err error) {
 	store, err := data.Open(dir)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	defer store.Close()
 	years, err := equitiesDownload(ctx, dir, d.AddDays(-10), d)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if err := bhav.Rebuild(ctx, dir, store, years); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if ok, err := store.EquityHasDay(ctx, d); err != nil {
-		return "", "", err
+		return "", "", "", err
 	} else if !ok {
-		return "", "", fmt.Errorf("NSE has not published the %s bhavcopy yet", d)
+		return "", "", "", fmt.Errorf("NSE has not published the %s bhavcopy yet", d)
 	}
 	rows, err := store.Near52(ctx, d, frac, minVol)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	listed, err := store.EquityListed(ctx)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	caps, err := marketCaps(ctx, dir, d, listed)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	sectors, err := loadSectors(ctx, dir)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
 	type out struct {
@@ -152,7 +160,7 @@ func near52(ctx context.Context, dir string, d market.Date, frac float64, minVol
 
 	path = filepath.Join(dir, "near52", d.String()+".csv")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
@@ -162,14 +170,15 @@ func near52(ctx context.Context, dir string, d market.Date, frac float64, minVol
 	}
 	w.Flush()
 	if err := w.Error(); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
+	leading = leadingSectors(counts, 5)
 	summary = fmt.Sprintf("*%d stocks within %.0f%% of their 52-week high on %s* (volume > %d every day this year)\nLeading sectors: %s",
-		len(list), 100*(1-frac), d, minVol, leadingSectors(counts, 5))
-	return path, summary, nil
+		len(list), 100*(1-frac), d, minVol, leading)
+	return path, summary, leading, nil
 }
 
 type capRank struct {

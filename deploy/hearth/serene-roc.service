@@ -1,5 +1,5 @@
 [Unit]
-Description=serene market roc: NIFTY + Smallcap 100 20-month ROC and NIFTY vs 400 EMA to Slack
+Description=serene market roc: NIFTY + Smallcap 100 20-month ROC and NIFTY vs 400 EMA to the Google Sheet, Slack when near the bottom
 Wants=network-online.target
 After=network-online.target postgresql.service
 

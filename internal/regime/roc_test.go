@@ -47,3 +47,11 @@ func TestROCHint(t *testing.T) {
 		}
 	}
 }
+
+func TestNearBottom(t *testing.T) {
+	for roc, want := range map[float64]bool{-3: true, 5: true, 10: true, 10.01: false, 36: false} {
+		if got := NiftyROC.NearBottom(roc); got != want {
+			t.Errorf("NearBottom(%g) = %v, want %v", roc, got, want)
+		}
+	}
+}

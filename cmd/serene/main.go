@@ -74,13 +74,13 @@ const usage = `serene researches and trades Indian index options.
   serene market report        [--date DATE] [--data DIR] [--catalog FILE] [--reports DIR]
   serene market daily         [--slack] [--data DIR] [--catalog FILE] [--reports DIR]
   serene market check         [--data DIR] [--catalog FILE]
-  serene market roc           [--slack] [--date YYYY-MM-DD] [--store DIR]
+  serene market roc           [--slack] [--date YYYY-MM-DD] [--store DIR] [--sheet-only]   (--slack: MSTRM India Google Sheet; Slack only when NIFTY's ROC is near its bottom)
 
   serene equities fetch       [--from DATE] [--to DATE] [--rebuild] [--data DIR]
   serene equities check       [--symbols A,B] [--from DATE] [--to DATE] [--data DIR]
   serene equities adjust      [--symbols A,B] [--recheck] [--data DIR]
   serene equities daily       [--data DIR]
-  serene equities near52      [--date DATE] [--pct 0.95] [--min-volume 10000] [--slack] [--data DIR]
+  serene equities near52      [--date DATE] [--pct 0.95] [--min-volume 10000] [--slack] [--data DIR] [--sheet-only]   (--slack: leading sectors → MSTRM India sheet, failures to Slack)
   serene scan open            [--csv data/scans] [--min-turnover 10] [--top 25] [--slack] [--data DIR]   (09:31: open = low/high held 15 min on indices + F&O stocks, breakouts + volume shockers so far; Kite quotes)
   serene scan close           [--peak-pct 0.2] [--min-turnover 10] [--top 25] [--slack] [--data DIR]   (16:00: closed at the day's high, breakouts + volume shockers on the day)
   serene scan pull            [--dest ~/INSIGHTS/scans]   (copy hearth's scan CSVs here; a local timer runs it weekdays 16:15)
@@ -90,7 +90,7 @@ const usage = `serene researches and trades Indian index options.
   serene levels pull          [--dest ~/INSIGHTS/levels]   (copy hearth's levels CSVs here; a local timer runs it weekdays 16:00)
   serene us scan open         [--min-turnover 50] [--min-price 5] [--top 25] [--slack]   (liquid US stocks + SPY/QQQ/IWM/DIA from Alpaca, ALPACA_KEY_ID/ALPACA_SECRET_KEY; hearth 10:02 ET → data/scans/<day>-us-open.csv)
   serene us scan close        [--peak-pct 0.2] [--min-turnover 50] [--slack]   (hearth 16:20 ET)
-  serene us near52            [--date DATE] [--pct 0.95] [--min-turnover 50] [--slack]   (CSV → data/us/near52, SLACK_NEAR52_CHANNEL; hearth 16:30 ET)
+  serene us near52            [--date DATE] [--pct 0.95] [--min-turnover 50] [--slack] [--sheet-only]   (CSV → data/us/near52, --slack: leading sectors → MSTRM US sheet; hearth 16:30 ET)
   serene us levels build      [--top 250] [--symbols A,B] [--slack]   (zones of the most traded US stocks + index ETFs → data/levels/us-<day>-zones.csv; hearth 16:40 ET)
   serene us levels watch      [--slack] [--poll 5s]   (long-running on hearth: IEX prices against the zones, 09:20–16:05 ET)
   serene us levels show SYM   [--min 60] [--fresh]

@@ -20,14 +20,16 @@ var rocIndices = []struct{ kite, store string }{
 	{"NIFTY SMLCAP 100", "NIFTY Smallcap 100"},
 }
 
-// runMarketROC posts NIFTY's and Smallcap 100's 20-month rolling ROC and
-// NIFTY's distance from its 400-day EMA. On hearth it runs at 16:00 from
+// runMarketROC adds NIFTY's and Smallcap 100's 20-month rolling ROC and
+// NIFTY's distance from its 400-day EMA to the MSTRM India Google Sheet. It
+// posts them to Slack only when NIFTY's ROC is near its bottom. On hearth it runs at 16:00 from
 // Kite's daily candles, since NSE's close file lands near midnight.
 func runMarketROC(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("market roc", flag.ContinueOnError)
-	useSlack := fs.Bool("slack", false, "post to SLACK_ROC_CHANNEL, failures to SLACK_ALERT_CHANNEL")
+	useSlack := fs.Bool("slack", false, "write the sheet, post to SLACK_ROC_CHANNEL when NIFTY's ROC is near its bottom, failures to SLACK_ALERT_CHANNEL")
 	date := fs.String("date", "", "report date, default today")
 	store := fs.String("store", "", "read closes from this data/market directory instead of Kite")
+	sheet := daySheetFlags(fs, mstrmIndiaSheet)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -42,12 +44,16 @@ func runMarketROC(ctx context.Context, args []string) error {
 		fmt.Println(d, "is not a trading day")
 		return nil
 	}
-	text, err := marketROC(ctx, d, *store)
-	if !*useSlack {
-		if err == nil {
-			fmt.Print(text)
+	days, err := marketROC(ctx, d, *store)
+	if !*useSlack || *sheet.only {
+		if err != nil {
+			return err
 		}
-		return err
+		fmt.Print(days[len(days)-1].Text())
+		if *sheet.only {
+			return sheet.write(ctx, rocTables(days))
+		}
+		return nil
 	}
 	client, channel, serr := openSlackChannel(ctx, "SLACK_ROC_CHANNEL")
 	if serr != nil {
@@ -57,20 +63,34 @@ func runMarketROC(ctx context.Context, args []string) error {
 		postAlert(ctx, client, channel, fmt.Sprintf(":x: *serene market roc failed:* %v", err))
 		return err
 	}
-	return client.Post(ctx, channel, text)
+	if r := days[len(days)-1]; regime.NiftyROC.NearBottom(r.Nifty.ROC) {
+		err = client.Post(ctx, channel, r.Text())
+	}
+	if serr := sheet.write(ctx, rocTables(days)); serr != nil {
+		postAlert(ctx, client, channel, fmt.Sprintf(":x: *serene market roc: %s isn't in the sheet:* %v", d, serr))
+		err = errors.Join(err, serr)
+	}
+	return err
 }
 
-func marketROC(ctx context.Context, d market.Date, storeDir string) (string, error) {
+// rocDays is how many trading days each run writes to the sheet. At 16:00
+// Kite's candle of the day still ends on the last trade, not NSE's official
+// close (25939.25 against 25900.60 on 2026-12-15), so the next runs put the
+// day right. They also fill in a missed one.
+const rocDays = 5
+
+// marketROC is the last rocDays trading days up to d, oldest first.
+func marketROC(ctx context.Context, d market.Date, storeDir string) ([]regime.ROCDay, error) {
 	var load func(i int) ([]market.Bar, error)
 	if storeDir != "" {
 		store, err := data.Open(storeDir)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		defer store.Close()
 		rows, err := store.IndexDays(ctx, market.Date{Year: 2000, Month: 1, Day: 1}, d)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		load = func(i int) ([]market.Bar, error) {
 			var bars []market.Bar
@@ -84,11 +104,11 @@ func marketROC(ctx context.Context, d market.Date, storeDir string) (string, err
 	} else {
 		kc, err := kiteClient(ctx)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		ins, err := kc.Instruments(ctx, "NSE")
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		load = func(i int) ([]market.Bar, error) {
 			tok := int64(0)
@@ -115,12 +135,24 @@ func marketROC(ctx context.Context, d market.Date, storeDir string) (string, err
 	for i := range rocIndices {
 		bars, err := load(i)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if len(bars) == 0 || market.DateOf(bars[len(bars)-1].Time) != d {
-			return "", fmt.Errorf("%s has no close for %s yet", rocIndices[i].store, d)
+			return nil, fmt.Errorf("%s has no close for %s yet", rocIndices[i].store, d)
 		}
 		all[i] = bars
 	}
-	return regime.ROCReport(all[0], all[1])
+	var out []regime.ROCDay
+	for k := rocDays - 1; k >= 0; k-- {
+		n, s := len(all[0])-k, len(all[1])-k
+		if n < 1 || s < 1 || market.DateOf(all[0][n-1].Time) != market.DateOf(all[1][s-1].Time) {
+			return nil, fmt.Errorf("the two indices' last %d days don't match", rocDays)
+		}
+		r, err := regime.NewROCDay(all[0][:n], all[1][:s])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }

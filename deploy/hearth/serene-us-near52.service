@@ -1,5 +1,5 @@
 [Unit]
-Description=serene us near52: liquid US stocks within 5% of their 52-week high, CSV to Slack
+Description=serene us near52: liquid US stocks within 5% of their 52-week high, leading sectors to the Google Sheet
 Wants=network-online.target
 After=network-online.target
 
