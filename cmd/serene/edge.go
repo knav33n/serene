@@ -1,0 +1,316 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"serene/internal/cost"
+	"serene/internal/kite"
+	"serene/internal/market"
+)
+
+// edgeLeg is one option leg of a posted trade.
+type edgeLeg struct {
+	Strike float64 `json:"strike"`
+	Right  string  `json:"right"`
+	Lots   int64   `json:"lots"`             // negative = sold
+	Posted float64 `json:"posted,omitempty"` // price in the post
+	Symbol string  `json:"symbol,omitempty"`
+	Token  int64   `json:"token,omitempty"`
+	Entry  float64 `json:"entry,omitempty"` // after slippage
+	Last   float64 `json:"last,omitempty"`
+	Exit   float64 `json:"exit,omitempty"` // after slippage
+	Gross  float64 `json:"gross"`
+}
+
+// edgeTrade is a posted trade and what its paper version has done. The trades
+// file has the fields down to Legs, written by hand; the state file has all.
+type edgeTrade struct {
+	ID     string `json:"id"`
+	Source string `json:"source"`
+	Why    string `json:"why"`
+
+	Stock     string      `json:"stock"`
+	Entry     string      `json:"entry"` // 2026-12-16 10:11
+	Expiry    market.Date `json:"expiry"`
+	StopBelow float64     `json:"stop_below"` // on the stock, any trade below it
+	Legs      []edgeLeg   `json:"legs"`
+
+	SpotToken int64   `json:"spot_token,omitempty"`
+	LotSize   int64   `json:"lot_size,omitempty"`
+	Spot      float64 `json:"spot,omitempty"`
+	MarkedAt  string  `json:"marked_at,omitempty"`
+	ClosedAt  string  `json:"closed_at,omitempty"`
+	Reason    string  `json:"reason,omitempty"`
+	Gross     float64 `json:"gross"`
+	Charges   float64 `json:"charges"`
+	Net       float64 `json:"net"` // open trades: as if closed now
+	Worst     float64 `json:"worst"`
+	Best      float64 `json:"best"`
+}
+
+const edgeTime = "2006-01-02 15:04"
+
+// runEdge paper trades the WhatsApp "Traders edge" ideas (no orders). Each
+// pass replays a trade from its entry on Kite's 1m bars, so missed passes
+// lose nothing while the contracts are still listed.
+func runEdge(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("paper edge", flag.ContinueOnError)
+	file := fs.String("trades", "data/edge/trades.json", "the trades, written by hand (deploy/hearth/edge.sh puts them on hearth)")
+	stateFile := fs.String("state", "data/live/edge.json", "their fills and results")
+	slip := fs.Float64("slip", 0.10, "rupees against every fill")
+	costsFile := fs.String("costs", "configs/costs.yaml", "charges schedule")
+	sheet := fs.String("sheet", "1t4l5rvH4e7Dho-g9-6nQap55bCWUaBBmRRRqYtz26yY", "Google Sheet to keep up to date; empty for none")
+	key := fs.String("sheet-key", "secrets/google-sheets.json", "the service account's key file, when .env has no GOOGLE_SHEETS_KEY")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	costs, err := cost.Load(*costsFile)
+	if err != nil {
+		return err
+	}
+	var trades, state []edgeTrade
+	if ok, err := readJSONFile(*file, &trades); err != nil || !ok {
+		return errors.Join(err, fmt.Errorf("no trades read from %s", *file))
+	}
+	if _, err := readJSONFile(*stateFile, &state); err != nil {
+		return err
+	}
+	old, err := edgeMerge(trades, state)
+	if err != nil {
+		return err
+	}
+	var kc *kite.Client
+	var errs []error
+	for i := range trades {
+		t := &trades[i]
+		if t.ClosedAt == "" {
+			if kc == nil {
+				if kc, err = kiteClient(ctx); err != nil {
+					return err
+				}
+			}
+			if err := edgePass(ctx, kc, t, *slip, costs); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", t.Stock, err))
+				if o, ok := old[t.ID]; ok { // keep its last good pass
+					*t = o
+				}
+				continue
+			}
+		}
+		fmt.Println(edgeText(t))
+	}
+	errs = append(errs, writeJSONFile(*stateFile, trades))
+	if *sheet != "" {
+		errs = append(errs, edgeSheet(ctx, *key, *sheet, trades))
+	}
+	return errors.Join(errs...)
+}
+
+// edgeMerge finishes trades from the saved state, by ID: a closed trade is
+// final, and an open one, replayed from its entry each pass, needs only its
+// contracts looked up once. It returns the state by ID.
+func edgeMerge(trades, state []edgeTrade) (map[string]edgeTrade, error) {
+	old, seen := map[string]edgeTrade{}, map[string]bool{}
+	for _, s := range state {
+		old[s.ID] = s
+	}
+	for i := range trades {
+		t := &trades[i]
+		if t.ID == "" || seen[t.ID] || len(t.Legs) == 0 || t.StopBelow <= 0 || t.Expiry.IsZero() {
+			return nil, fmt.Errorf("trade %d (%s) needs its own id, legs, an expiry and a stop", i+1, t.Stock)
+		}
+		seen[t.ID] = true
+		s, ok := old[t.ID]
+		switch {
+		case !ok:
+		case s.ClosedAt != "":
+			*t = s
+		case s.Stock == t.Stock && s.Expiry == t.Expiry && len(s.Legs) == len(t.Legs):
+			same := true
+			for k, l := range t.Legs {
+				same = same && l.Strike == s.Legs[k].Strike && l.Right == s.Legs[k].Right
+			}
+			if same {
+				t.SpotToken, t.LotSize = s.SpotToken, s.LotSize
+				for k := range t.Legs {
+					t.Legs[k].Symbol, t.Legs[k].Token = s.Legs[k].Symbol, s.Legs[k].Token
+				}
+			}
+		}
+	}
+	return old, nil
+}
+
+func edgePass(ctx context.Context, kc *kite.Client, t *edgeTrade, slip float64, costs *cost.Schedule) error {
+	entry, err := time.ParseInLocation(edgeTime, t.Entry, market.IST)
+	if err != nil {
+		return err
+	}
+	if t.SpotToken == 0 {
+		if err := edgeContracts(ctx, kc, t); err != nil {
+			return err
+		}
+	}
+	now := time.Now()
+	get := func(token int64) ([]kite.Candle, error) {
+		cs, err := kc.Candles(ctx, token, "minute", market.DateOf(entry).At(9, 15), now, false)
+		for len(cs) > 0 && cs[len(cs)-1].Time.Add(time.Minute).After(now) { // still forming
+			cs = cs[:len(cs)-1]
+		}
+		return cs, err
+	}
+	spot, err := get(t.SpotToken)
+	if err != nil {
+		return err
+	}
+	legs := make([][]kite.Candle, len(t.Legs))
+	for i, l := range t.Legs {
+		if legs[i], err = get(l.Token); err != nil {
+			return err
+		}
+	}
+	return edgeReplay(t, entry, spot, legs, slip, costs)
+}
+
+func edgeContracts(ctx context.Context, kc *kite.Client, t *edgeTrade) error {
+	nse, err := kc.Instruments(ctx, "NSE")
+	if err != nil {
+		return err
+	}
+	nfo, err := kc.Instruments(ctx, "NFO")
+	if err != nil {
+		return err
+	}
+	var spot int64
+	for _, i := range nse {
+		if i.Symbol == t.Stock {
+			spot = i.Token
+		}
+	}
+	for k := range t.Legs {
+		l := &t.Legs[k]
+		for _, i := range nfo {
+			if i.Name == t.Stock && i.Expiry == t.Expiry && i.Strike == l.Strike && i.Type == l.Right {
+				l.Symbol, l.Token, t.LotSize = i.Symbol, i.Token, i.LotSize
+			}
+		}
+		if l.Token == 0 {
+			return fmt.Errorf("kite lists no %s %g %s", t.Expiry, l.Strike, l.Right)
+		}
+	}
+	if spot == 0 {
+		return errors.New("kite doesn't list the stock")
+	}
+	t.SpotToken = spot // last: marks the lookup complete
+	return nil
+}
+
+// edgeReplay fills the legs at the close of the entry minute, then closes
+// them in the first minute the stock trades below the stop (at that minute's
+// close), or at 15:00 on expiry day (stock options settle by delivery, so it never holds past that).
+func edgeReplay(t *edgeTrade, entry time.Time, spot []kite.Candle, legs [][]kite.Candle, slip float64, costs *cost.Schedule) error {
+	at := make([]int, len(legs)) // bars used so far
+	price := func(i int, m time.Time) float64 {
+		for at[i] < len(legs[i]) && !legs[i][at[i]].Time.After(m) {
+			at[i]++
+		}
+		if at[i] == 0 {
+			return 0
+		}
+		return legs[i][at[i]-1].Close
+	}
+	// against moves a price the wrong way for an order of this sign
+	against := func(px float64, lots int64) float64 {
+		if lots > 0 {
+			return px + slip
+		}
+		return math.Max(px-slip, 0.05)
+	}
+	charge := func(l edgeLeg, lots int64, px float64, when time.Time) (float64, error) {
+		side := market.Buy
+		if lots < 0 {
+			side, lots = market.Sell, -lots
+		}
+		c, err := costs.Charges(market.Fill{Instrument: market.Option(market.NFO, t.Stock, t.Expiry, market.Rupees(l.Strike), market.Right(l.Right), t.LotSize),
+			Side: side, Qty: lots * t.LotSize, Price: market.Rupees(px), Time: when, Kind: market.Traded})
+		return c.Rupees(), err
+	}
+	last := t.Expiry.At(15, 0)
+	var entryCharges float64
+	entered := false
+	for _, b := range spot {
+		if b.Time.Before(entry) {
+			continue
+		}
+		if !entered {
+			for i := range t.Legs {
+				l := &t.Legs[i]
+				px := price(i, b.Time)
+				if px <= 0 {
+					return fmt.Errorf("no price for %s at entry", l.Symbol)
+				}
+				l.Entry = against(px, l.Lots)
+				c, err := charge(*l, l.Lots, l.Entry, b.Time)
+				if err != nil {
+					return err
+				}
+				entryCharges += c
+			}
+			entered, t.Worst, t.Best = true, math.Inf(1), math.Inf(-1)
+		}
+		gross, charges := 0.0, entryCharges
+		exits := make([]float64, len(t.Legs))
+		for i := range t.Legs {
+			l := &t.Legs[i]
+			l.Last = price(i, b.Time)
+			exits[i] = against(l.Last, -l.Lots)
+			l.Gross = (exits[i] - l.Entry) * float64(l.Lots*t.LotSize)
+			gross += l.Gross
+			c, err := charge(*l, -l.Lots, exits[i], b.Time)
+			if err != nil {
+				return err
+			}
+			charges += c
+		}
+		t.Spot, t.MarkedAt = b.Close, b.Time.In(market.IST).Format(edgeTime)
+		t.Gross, t.Charges, t.Net = gross, charges, gross-charges
+		t.Worst, t.Best = math.Min(t.Worst, t.Net), math.Max(t.Best, t.Net)
+		switch {
+		case b.Time.After(entry) && b.Low < t.StopBelow:
+			t.Reason = "stop"
+		case !b.Time.Before(last):
+			t.Reason = "expiry"
+		default:
+			continue
+		}
+		t.ClosedAt = t.MarkedAt
+		for i := range t.Legs {
+			t.Legs[i].Exit = exits[i]
+		}
+		return nil
+	}
+	if !entered {
+		return errors.New("no bars at or after the entry yet")
+	}
+	return nil
+}
+
+func edgeText(t *edgeTrade) string {
+	var b strings.Builder
+	state := "OPEN, as if closed " + t.MarkedAt
+	if t.ClosedAt != "" {
+		state = "CLOSED " + t.ClosedAt + " (" + t.Reason + ")"
+	}
+	fmt.Fprintf(&b, "PAPER %s %s: %s\n  stock %.2f, stop below %g, net ₹%.0f (gross ₹%.0f, charges ₹%.0f), worst ₹%.0f, best ₹%.0f",
+		t.Stock, t.Expiry, state, t.Spot, t.StopBelow, t.Net, t.Gross, t.Charges, t.Worst, t.Best)
+	for _, l := range t.Legs {
+		fmt.Fprintf(&b, "\n  %+d %g %s in %.2f last %.2f", l.Lots, l.Strike, l.Right, l.Entry, l.Last)
+	}
+	return b.String()
+}

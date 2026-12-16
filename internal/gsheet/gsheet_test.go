@@ -1,0 +1,53 @@
+package gsheet
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestColumn(t *testing.T) {
+	for n, want := range map[int]string{1: "A", 26: "Z", 27: "AA", 52: "AZ", 53: "BA"} {
+		if got := column(n); got != want {
+			t.Errorf("column(%d) = %s, want %s", n, got, want)
+		}
+	}
+}
+
+func TestUpsert(t *testing.T) {
+	header := `["ID","Net"]`
+	var wrote string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/values/"):
+			io.WriteString(w, `{"values":[`+header+`,["2",5],["1",7]]}`)
+		case strings.HasSuffix(r.URL.Path, "/values:batchUpdate"):
+			b, _ := io.ReadAll(r.Body)
+			var x struct{ Data any }
+			_ = json.Unmarshal(b, &x)
+			d, _ := json.Marshal(x.Data)
+			wrote = string(d)
+			io.WriteString(w, `{}`)
+		default:
+			io.WriteString(w, `{"sheets":[{"properties":{"sheetId":0,"title":"T"}}]}`)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{ID: "x", BaseURL: srv.URL + "/", HTTP: srv.Client()}
+	tb := []Table{{Tab: "T", Header: []string{"ID", "Net"}, Rows: [][]any{{"1", 8}, {"3", 9}}}}
+	// 1 was moved to row 3 by a sort and is updated there; 3 is new
+	if err := c.Upsert(context.Background(), tb); err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"range":"'T'!A3:B3","values":[["1",8]]},{"range":"'T'!A4:B4","values":[["3",9]]}]`; wrote != want {
+		t.Errorf("wrote %s\nwant  %s", wrote, want)
+	}
+	header, wrote = `["ID","Mine"]`, ""
+	if err := c.Upsert(context.Background(), tb); err == nil || wrote != "" {
+		t.Errorf("other header: err %v, wrote %q", err, wrote)
+	}
+}

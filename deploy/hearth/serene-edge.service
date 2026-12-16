@@ -1,0 +1,14 @@
+[Unit]
+Description=serene paper edge: the "Traders edge" option trades on paper, kept in a Google Sheet (no orders)
+Wants=network-online.target
+After=network-online.target postgresql.service
+# put there by deploy/hearth/edge.sh
+ConditionPathExists=/home/serene/app/data/edge/trades.json
+
+[Service]
+Type=oneshot
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene paper edge
+TimeoutStartSec=4min
