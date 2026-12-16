@@ -1,0 +1,11 @@
+[Unit]
+Description=serene near52 pull, 20:45 IST on weekdays
+
+[Timer]
+# After hearth's 20:00 India run; the US list is last night's. Each run copies
+# every CSV hearth still has (30 days), so a missed run is caught up by the next.
+OnCalendar=Mon..Fri 20:45 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -334,3 +335,14 @@ func Symbols[T interface{ symbol() string }](xs []T) []string {
 }
 
 func (s Stock) symbol() string { return s.Symbol }
+
+var shareClass = regexp.MustCompile(`(?i)\s+(class [a-z]\b|series [a-z]\b|common (stock|shares?|units?)\b|ordinary shares?\b|american depositary|depositary (shares?|receipts?)|new york registry|\().*$`)
+
+// ShortName is a company's name without the kind of share that Nasdaq's
+// screener adds: "Alcoa Corporation Common Stock" is "Alcoa Corporation".
+func ShortName(name string) string {
+	if s := strings.TrimRight(shareClass.ReplaceAllString(name, ""), " ,-"); s != "" {
+		return s
+	}
+	return name
+}

@@ -348,7 +348,7 @@ func runUSNear52(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	path, summary, leading, d, err := usNear52(ctx, *dir, *date, *frac, *minPrice, *minM*1e6)
+	path, summary, recs, d, err := usNear52(ctx, *dir, *date, *frac, *minPrice, *minM*1e6)
 	if err == nil && path == "" {
 		return nil
 	}
@@ -359,7 +359,7 @@ func runUSNear52(ctx context.Context, args []string) error {
 		fmt.Println(summary)
 		fmt.Println("wrote", path)
 		if *sheet.only {
-			return sheet.write(ctx, sectorTables(d, leading))
+			return sheet.writeNear52(ctx, d, recs, usSectors, *date == "")
 		}
 		return nil
 	}
@@ -372,43 +372,43 @@ func runUSNear52(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Println("wrote", path)
-	if err = sheet.write(ctx, sectorTables(d, leading)); err != nil {
+	if err = sheet.writeNear52(ctx, d, recs, usSectors, *date == ""); err != nil {
 		postAlert(ctx, client, channel, fmt.Sprintf(":x: *serene us near52: %s isn't in the sheet:* %v", d, err))
 	}
 	return err
 }
 
-func usNear52(ctx context.Context, dir, date string, frac, minPrice, minTurnover float64) (path, summary, leading string, day market.Date, err error) {
+func usNear52(ctx context.Context, dir, date string, frac, minPrice, minTurnover float64) (path, summary string, recs [][]string, day market.Date, err error) {
 	u, err := openUS(ctx, dir)
 	if err != nil {
-		return "", "", "", market.Date{}, err
+		return "", "", nil, market.Date{}, err
 	}
 	now := time.Now().In(market.ET)
 	d := market.DateIn(now, market.ET)
 	if date != "" {
 		if d, err = market.ParseDate(date); err != nil {
-			return "", "", "", market.Date{}, err
+			return "", "", nil, market.Date{}, err
 		}
 		if !u.cal.Trading(d) {
 			fmt.Println(d, "is not a US trading day")
-			return "", "", "", d, nil
+			return "", "", nil, d, nil
 		}
 	} else {
 		_, closeM, ok := u.cal.Hours(d)
 		if !ok || now.Before(d.AtIn(market.ET, closeM/60, closeM%60).Add(alpaca.SIPDelay)) {
 			if d, ok = u.cal.Prev(d); !ok {
-				return "", "", "", market.Date{}, errors.New("the calendar has no earlier session")
+				return "", "", nil, market.Date{}, errors.New("the calendar has no earlier session")
 			}
 		}
 	}
 	from, _ := u.cal.Back(d, 252)
 	liq, daily, warn, err := u.universe(ctx, d, from, now, minPrice, minTurnover)
 	if err != nil {
-		return "", "", "", market.Date{}, err
+		return "", "", nil, market.Date{}, err
 	}
 	type row struct {
-		sym, sector, cat string
-		mcap             float64
+		sym, sector, cat, name string
+		mcap                   float64
 	}
 	var list []row
 	counts := map[string]int{}
@@ -422,7 +422,7 @@ func usNear52(ctx context.Context, dir, date string, frac, minPrice, minTurnover
 			h52 = max(h52, b.High)
 		}
 		if c := bs[len(bs)-1].Close; c >= frac*h52 {
-			list = append(list, row{s.Symbol, s.Sector, usstocks.CapCategory(s.MarketCap), s.MarketCap})
+			list = append(list, row{s.Symbol, s.Sector, usstocks.CapCategory(s.MarketCap), usstocks.ShortName(s.Name), s.MarketCap})
 			if s.Sector != "" {
 				counts[s.Sector]++
 			}
@@ -437,22 +437,21 @@ func usNear52(ctx context.Context, dir, date string, frac, minPrice, minTurnover
 		}
 		return strings.Compare(a.sym, b.sym)
 	})
-	rows := [][]string{{"Stock", "Sector", "Market Cap"}}
+	rows := [][]string{{"Stock", "Sector", "Market Cap", "Name"}}
 	for _, r := range list {
-		rows = append(rows, []string{r.sym, r.sector, r.cat})
+		rows = append(rows, []string{r.sym, r.sector, r.cat, r.name})
 	}
 	path = filepath.Join(dir, "near52", d.String()+".csv")
 	if err := writeCSVAtomic(path, rows); err != nil {
-		return "", "", "", market.Date{}, err
+		return "", "", nil, market.Date{}, err
 	}
 	pruneOlder(filepath.Join(dir, "near52"), d.AddDays(-30).String())
-	leading = leadingSectors(counts, 5)
 	summary = fmt.Sprintf(":us: *%d US stocks within %.0f%% of their 52-week high on %s* (of %d at $%g or more with 20-day traded value ≥ $%gM)\nLeading sectors: %s",
-		len(list), 100*(1-frac), d, len(liq), minPrice, minTurnover/1e6, leading)
+		len(list), 100*(1-frac), d, len(liq), minPrice, minTurnover/1e6, leadingSectors(counts, 5))
 	if warn != "" {
 		summary += "\n_" + warn + "_"
 	}
-	return path, summary, leading, d, nil
+	return path, summary, rows, d, nil
 }
 
 // pruneOlder deletes dir's YYYY-MM-DD*.csv files dated before cutoff.

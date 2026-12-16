@@ -183,12 +183,8 @@ func (c *Client) upsert(ctx context.Context, t Table) error {
 		}
 		row(1, h)
 		next = 2
-	} else {
-		for i, s := range t.Header {
-			if i >= len(have[0]) || fmt.Sprint(have[0][i]) != s {
-				return fmt.Errorf("its header row doesn't match at column %s (want %q), so nothing was written", column(i+1), s)
-			}
-		}
+	} else if err := t.matches(have[0]); err != nil {
+		return err
 	}
 	at := map[string]int{}
 	for i, r := range have {
@@ -216,6 +212,78 @@ func (c *Client) upsert(ctx context.Context, t Table) error {
 	}
 	return c.call(ctx, "POST", ":batchUpdate", map[string]any{"requests": []any{map[string]any{"autoResizeDimensions": map[string]any{
 		"dimensions": map[string]any{"sheetId": id, "dimension": "COLUMNS", "startIndex": 0, "endIndex": len(t.Header)}}}}}, nil)
+}
+
+// Replace makes t's rows the only ones under its header: old rows past the
+// new ones are blanked in the same write. It makes a missing tab, with a
+// filter on the header. Columns right of the header are never touched, and a
+// tab whose header differs is an error.
+func (c *Client) Replace(ctx context.Context, t Table) error {
+	if err := c.replace(ctx, t); err != nil {
+		return fmt.Errorf("tab %s: %w", t.Tab, err)
+	}
+	return nil
+}
+
+func (c *Client) replace(ctx context.Context, t Table) error {
+	id, err := c.tab(ctx, t)
+	if err != nil {
+		return err
+	}
+	end := column(len(t.Header))
+	have, err := c.values(ctx, t.Tab, "A1:"+end)
+	if err != nil {
+		return err
+	}
+	if len(have) > 0 {
+		if err := t.matches(have[0]); err != nil {
+			return err
+		}
+	}
+	h := make([]any, len(t.Header))
+	for i, s := range t.Header {
+		h[i] = s
+	}
+	rows := [][]any{h}
+	for _, r := range t.Rows {
+		if len(r) != len(t.Header) {
+			return fmt.Errorf("row %v has %d cells, header %d", r[0], len(r), len(t.Header))
+		}
+		rows = append(rows, r)
+	}
+	for len(rows) < len(have) {
+		blank := make([]any, len(t.Header))
+		for i := range blank {
+			blank[i] = ""
+		}
+		rows = append(rows, blank)
+	}
+	if len(rows) > 1000 { // a new tab's size; a write past the end is refused
+		if err := c.call(ctx, "POST", ":batchUpdate", map[string]any{"requests": []any{map[string]any{"updateSheetProperties": map[string]any{
+			"properties": map[string]any{"sheetId": id, "gridProperties": map[string]any{"rowCount": len(rows)}},
+			"fields":     "gridProperties.rowCount"}}}}, nil); err != nil {
+			return err
+		}
+	}
+	if err := c.call(ctx, "POST", "/values:batchUpdate", map[string]any{"valueInputOption": "RAW", "data": []any{map[string]any{
+		"range": fmt.Sprintf("%s!A1:%s%d", quote(t.Tab), end, len(rows)), "values": rows}}}, nil); err != nil || len(have) > 0 {
+		return err
+	}
+	cols := map[string]any{"sheetId": id, "startColumnIndex": 0, "endColumnIndex": len(t.Header), "startRowIndex": 0}
+	return c.call(ctx, "POST", ":batchUpdate", map[string]any{"requests": []any{
+		map[string]any{"setBasicFilter": map[string]any{"filter": map[string]any{"range": cols}}},
+		map[string]any{"autoResizeDimensions": map[string]any{
+			"dimensions": map[string]any{"sheetId": id, "dimension": "COLUMNS", "startIndex": 0, "endIndex": len(t.Header)}}}}}, nil)
+}
+
+// matches is an error when a tab's first row isn't t's header.
+func (t Table) matches(first []any) error {
+	for i, s := range t.Header {
+		if i >= len(first) || fmt.Sprint(first[i]) != s {
+			return fmt.Errorf("its header row doesn't match at column %s (want %q), so nothing was written", column(i+1), s)
+		}
+	}
+	return nil
 }
 
 func (c *Client) values(ctx context.Context, tab, cells string) ([][]any, error) {

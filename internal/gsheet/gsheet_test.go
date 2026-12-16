@@ -51,3 +51,38 @@ func TestUpsert(t *testing.T) {
 		t.Errorf("other header: err %v, wrote %q", err, wrote)
 	}
 }
+
+func TestReplaceBlanksOldRows(t *testing.T) {
+	header := `["Stock","Sector"]`
+	var wrote string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/values/"):
+			io.WriteString(w, `{"values":[`+header+`,["A","x"],["B","y"],["C","z"]]}`)
+		case strings.HasSuffix(r.URL.Path, "/values:batchUpdate"):
+			b, _ := io.ReadAll(r.Body)
+			var x struct{ Data any }
+			_ = json.Unmarshal(b, &x)
+			d, _ := json.Marshal(x.Data)
+			wrote = string(d)
+			io.WriteString(w, `{}`)
+		case r.Method == "POST":
+			io.WriteString(w, `{}`)
+		default:
+			io.WriteString(w, `{"sheets":[{"properties":{"sheetId":0,"title":"T"}}]}`)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{ID: "x", BaseURL: srv.URL + "/", HTTP: srv.Client()}
+	tb := Table{Tab: "T", Header: []string{"Stock", "Sector"}, Rows: [][]any{{"D", "x"}}}
+	if err := c.Replace(context.Background(), tb); err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"range":"'T'!A1:B4","values":[["Stock","Sector"],["D","x"],["",""],["",""]]}]`; wrote != want {
+		t.Errorf("wrote %s\nwant  %s", wrote, want)
+	}
+	header, wrote = `["Mine"]`, ""
+	if err := c.Replace(context.Background(), tb); err == nil || wrote != "" {
+		t.Errorf("other header: err %v, wrote %q", err, wrote)
+	}
+}

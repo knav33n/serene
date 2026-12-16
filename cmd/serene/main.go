@@ -91,6 +91,7 @@ const usage = `serene researches and trades Indian index options.
   serene us scan open         [--min-turnover 50] [--min-price 5] [--top 25] [--slack]   (liquid US stocks + SPY/QQQ/IWM/DIA from Alpaca, ALPACA_KEY_ID/ALPACA_SECRET_KEY; hearth 10:02 ET → data/scans/<day>-us-open.csv)
   serene us scan close        [--peak-pct 0.2] [--min-turnover 50] [--slack]   (hearth 16:20 ET)
   serene us near52            [--date DATE] [--pct 0.95] [--min-turnover 50] [--slack] [--sheet-only]   (CSV → data/us/near52, --slack: leading sectors → MSTRM US sheet; hearth 16:30 ET)
+  serene near52 pull          [--dest ~/INSIGHTS/near52]   (copy hearth's near52 CSVs here, india/ and us/; a local timer runs it weekdays 20:45)
   serene us levels build      [--top 250] [--symbols A,B] [--slack]   (zones of the most traded US stocks + index ETFs → data/levels/us-<day>-zones.csv; hearth 16:40 ET)
   serene us levels watch      [--slack] [--poll 5s]   (long-running on hearth: IEX prices against the zones, 09:20–16:05 ET)
   serene us levels show SYM   [--min 60] [--fresh]
@@ -224,6 +225,8 @@ func run(ctx context.Context, args []string) error {
 		return runScan(ctx, "close", rest)
 	case "scan pull":
 		return runScanPull(ctx, rest)
+	case "near52 pull":
+		return runNear52Pull(ctx, rest)
 	case "levels build", "levels watch", "levels show", "levels pull":
 		return runLevels(ctx, args[1], rest)
 	case "research screens":

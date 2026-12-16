@@ -1,0 +1,11 @@
+[Unit]
+Description=serene near52 pull: hearth's near-52-week-high CSVs into ~/INSIGHTS/near52
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Workspace/serene
+Environment=AWS_PROFILE=iac AWS_REGION=ap-south-1
+ExecStart=%h/.local/bin/serene near52 pull --slack
+TimeoutStartSec=15min

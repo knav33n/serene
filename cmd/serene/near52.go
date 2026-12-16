@@ -73,7 +73,7 @@ func runEquitiesNear52(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	path, summary, leading, err := near52(ctx, *dir, d, *frac, *minVol)
+	path, summary, recs, err := near52(ctx, *dir, d, *frac, *minVol)
 	if err != nil {
 		if client != nil {
 			postAlert(ctx, client, channel, fmt.Sprintf(":x: *serene equities near52 failed:* %v", err))
@@ -88,50 +88,50 @@ func runEquitiesNear52(ctx context.Context, args []string) error {
 		}
 	}
 	if *sheet.only {
-		return sheet.write(ctx, sectorTables(d, leading))
+		return sheet.writeNear52(ctx, d, recs, nseSectors, *date == "")
 	}
 	if client == nil {
 		return nil
 	}
-	if err = sheet.write(ctx, sectorTables(d, leading)); err != nil {
+	if err = sheet.writeNear52(ctx, d, recs, nseSectors, *date == ""); err != nil {
 		postAlert(ctx, client, channel, fmt.Sprintf(":x: *serene equities near52: %s isn't in the sheet:* %v", d, err))
 	}
 	return err
 }
 
-func near52(ctx context.Context, dir string, d market.Date, frac float64, minVol int64) (path, summary, leading string, err error) {
+func near52(ctx context.Context, dir string, d market.Date, frac float64, minVol int64) (path, summary string, recs [][]string, err error) {
 	store, err := data.Open(dir)
 	if err != nil {
-		return "", "", "", err
+		return "", "", nil, err
 	}
 	defer store.Close()
 	years, err := equitiesDownload(ctx, dir, d.AddDays(-10), d)
 	if err != nil {
-		return "", "", "", err
+		return "", "", nil, err
 	}
 	if err := bhav.Rebuild(ctx, dir, store, years); err != nil {
-		return "", "", "", err
+		return "", "", nil, err
 	}
 	if ok, err := store.EquityHasDay(ctx, d); err != nil {
-		return "", "", "", err
+		return "", "", nil, err
 	} else if !ok {
-		return "", "", "", fmt.Errorf("NSE has not published the %s bhavcopy yet", d)
+		return "", "", nil, fmt.Errorf("NSE has not published the %s bhavcopy yet", d)
 	}
 	rows, err := store.Near52(ctx, d, frac, minVol)
 	if err != nil {
-		return "", "", "", err
+		return "", "", nil, err
 	}
 	listed, err := store.EquityListed(ctx)
 	if err != nil {
-		return "", "", "", err
+		return "", "", nil, err
 	}
 	caps, err := marketCaps(ctx, dir, d, listed)
 	if err != nil {
-		return "", "", "", err
+		return "", "", nil, err
 	}
 	sectors, err := loadSectors(ctx, dir)
 	if err != nil {
-		return "", "", "", err
+		return "", "", nil, err
 	}
 
 	type out struct {
@@ -160,25 +160,23 @@ func near52(ctx context.Context, dir string, d market.Date, frac float64, minVol
 
 	path = filepath.Join(dir, "near52", d.String()+".csv")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", "", "", err
+		return "", "", nil, err
+	}
+	names := companyNames(ctx, dir)
+	recs = [][]string{{"Stock", "Sector", "Market Cap", "Name"}}
+	for _, o := range list {
+		recs = append(recs, []string{o.symbol, o.sector, o.category, names[o.symbol]})
 	}
 	var buf bytes.Buffer
-	w := csv.NewWriter(&buf)
-	w.Write([]string{"Stock", "Sector", "Market Cap"})
-	for _, o := range list {
-		w.Write([]string{o.symbol, o.sector, o.category})
-	}
-	w.Flush()
-	if err := w.Error(); err != nil {
-		return "", "", "", err
+	if err := csv.NewWriter(&buf).WriteAll(recs); err != nil {
+		return "", "", nil, err
 	}
 	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
-		return "", "", "", err
+		return "", "", nil, err
 	}
-	leading = leadingSectors(counts, 5)
 	summary = fmt.Sprintf("*%d stocks within %.0f%% of their 52-week high on %s* (volume > %d every day this year)\nLeading sectors: %s",
-		len(list), 100*(1-frac), d, minVol, leading)
-	return path, summary, leading, nil
+		len(list), 100*(1-frac), d, minVol, leadingSectors(counts, 5))
+	return path, summary, recs, nil
 }
 
 type capRank struct {
@@ -281,6 +279,34 @@ func loadSectors(ctx context.Context, dir string) (map[string]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// companyNames maps symbols to company names, from NSE's list of equities or
+// its last saved copy. A list without names is still worth having, so a
+// failure only logs.
+func companyNames(ctx context.Context, dir string) map[string]string {
+	path := filepath.Join(dir, "sectors", "EQUITY_L.csv")
+	body, err := httpGet(ctx, "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv")
+	if err == nil && bytes.HasPrefix(body, []byte("SYMBOL,NAME OF COMPANY")) {
+		if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+			err = os.WriteFile(path, body, 0o644)
+		}
+	} else if err == nil {
+		err = errors.New("not the list of equities")
+	}
+	if err != nil {
+		marketLog("company names: download failed (%v), using the saved copy", err)
+	}
+	out := map[string]string{}
+	if err := readSectorCSV(path, 0, 1, out); err != nil {
+		marketLog("company names: %v", err)
+	}
+	for s, n := range out {
+		if i := len(n) - len(" Limited"); i > 0 && strings.EqualFold(n[i:], " Limited") {
+			out[s] = n[:i]
+		}
+	}
+	return out
 }
 
 func readSectorCSV(path string, symCol, sectorCol int, out map[string]string) error {

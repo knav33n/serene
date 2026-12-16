@@ -23,19 +23,33 @@ import (
 // can't PutObject. The files stay on hearth (a few KB a day); every run copies
 // them all, so a missed run is caught up by the next.
 func runScanPull(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("scan pull", flag.ContinueOnError)
-	dest := fs.String("dest", "~/INSIGHTS/scans", "where the CSVs go")
+	return runCSVPull(ctx, args, "scan pull", "~/INSIGHTS/scans", map[string]string{"scans": ""})
+}
+
+// runNear52Pull is `serene near52 pull`: the same for the stocks near their
+// 52-week high. Hearth deletes these after 30 days; the copies here are kept.
+func runNear52Pull(ctx context.Context, args []string) error {
+	return runCSVPull(ctx, args, "near52 pull", "~/INSIGHTS/near52", map[string]string{"equities/near52": "india", "us/near52": "us"})
+}
+
+// runCSVPull copies each of hearth's data/<sub> into its folder under dest.
+func runCSVPull(ctx context.Context, args []string, name, dir string, subs map[string]string) error {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	dest := fs.String("dest", dir, "where the CSVs go")
 	useSlack := fs.Bool("slack", false, "post a failure to SLACK_ALERT_CHANNEL (from .env)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	err := pullHearthCSVs(ctx, "scans", expandHome(*dest))
+	var err error
+	for sub, to := range subs {
+		err = errors.Join(err, pullHearthCSVs(ctx, sub, filepath.Join(expandHome(*dest), to)))
+	}
 	if err != nil && *useSlack {
 		if lerr := auth.LoadDotEnv(".env"); lerr != nil || os.Getenv("SLACK_TOKEN") == "" {
-			fmt.Fprintln(os.Stderr, "scan pull: no Slack:", lerr)
+			fmt.Fprintln(os.Stderr, name+": no Slack:", lerr)
 		} else {
 			postAlert(ctx, slack.New(os.Getenv("SLACK_TOKEN")), os.Getenv("SLACK_CHANNEL"),
-				fmt.Sprintf(":x: *scan pull failed:* %v\nThe CSVs stay on hearth for the next run. If AWS's login expired: `aws sso login --profile iac`, then `serene scan pull`.", err))
+				fmt.Sprintf(":x: *%s failed:* %v\nThe CSVs stay on hearth for the next run. If AWS's login expired: `aws sso login --profile iac`, then `serene %s`.", name, err, name))
 		}
 	}
 	return err
@@ -72,7 +86,7 @@ func pullHearthCSVs(ctx context.Context, sub, dest string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	pack := filepath.Join(tmp, sub+".tgz")
+	pack := filepath.Join(tmp, "pack.tgz")
 	if _, err := awsCLI(ctx, "s3", "cp", "s3://"+bucket+"/"+key, pack, "--only-show-errors"); err != nil {
 		return err
 	}

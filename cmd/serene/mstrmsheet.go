@@ -6,11 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"serene/internal/gsheet"
 	"serene/internal/market"
 	"serene/internal/regime"
+	"serene/internal/usstocks"
 )
 
 // The "MSTRM India" and "MSTRM US" Google Sheets: a row a day, known by its
@@ -37,6 +39,21 @@ func daySheetFlags(fs *flag.FlagSet, id string) daySheet {
 // write adds the day's rows, or writes over them if they are there. These
 // commands run once a day, so it tries three times.
 func (s daySheet) write(ctx context.Context, tables []gsheet.Table) error {
+	return s.do(ctx, func(c *gsheet.Client) error { return c.Upsert(ctx, tables) })
+}
+
+// writeNear52 adds the day's sector rows and, for the latest day, makes the
+// Stocks tab its list. recs is the day's CSV, header first.
+func (s daySheet) writeNear52(ctx context.Context, d market.Date, recs [][]string, sectors []string, latest bool) error {
+	return s.do(ctx, func(c *gsheet.Client) error {
+		if err := c.Upsert(ctx, sectorTables(d, recs, sectors)); err != nil || !latest {
+			return err
+		}
+		return c.Replace(ctx, stocksTable(d, recs))
+	})
+}
+
+func (s daySheet) do(ctx context.Context, write func(*gsheet.Client) error) error {
 	if *s.id == "" {
 		if *s.only {
 			return errors.New("--sheet-only needs a --sheet")
@@ -54,7 +71,7 @@ func (s daySheet) write(ctx context.Context, tables []gsheet.Table) error {
 		}
 		var c *gsheet.Client
 		if c, err = openSheet(ctx, *s.key, *s.id); err == nil {
-			err = c.Upsert(ctx, tables)
+			err = write(c)
 		}
 		if err == nil {
 			return nil
@@ -80,6 +97,48 @@ func rocTables(days []regime.ROCDay) []gsheet.Table {
 	return out
 }
 
-func sectorTables(d market.Date, leading string) []gsheet.Table {
-	return []gsheet.Table{{Tab: "Leading sectors", Header: []string{"Date", "Leading sectors"}, Rows: [][]any{{d.String(), leading}}}}
+// The columns of the Sector counts tabs. They are fixed, so a day is never
+// written under another sector's name: a sector that isn't here counts under
+// "Other / none", with the stocks that have none.
+var (
+	nseSectors = []string{"Automobile and Auto Components", "Capital Goods", "Chemicals", "Construction", "Construction Materials",
+		"Consumer Durables", "Consumer Services", "Diversified", "Fast Moving Consumer Goods", "Financial Services", "Forest Materials",
+		"Healthcare", "Information Technology", "Media Entertainment & Publication", "Metals & Mining", "Oil Gas & Consumable Fuels",
+		"Power", "Realty", "Services", "Telecommunication", "Textiles", "Utilities"}
+	usSectors = []string{usstocks.CommSvc, usstocks.ConsDisc, usstocks.ConsStaples, usstocks.Energy, usstocks.Financials,
+		usstocks.HealthCare, usstocks.Industrials, usstocks.InfoTech, usstocks.Materials, usstocks.RealEstate, usstocks.Utilities}
+)
+
+// sectorTables is a day's sectors: the leading five in words, and how many
+// stocks each has.
+func sectorTables(d market.Date, recs [][]string, sectors []string) []gsheet.Table {
+	named, cols := map[string]int{}, make([]int, len(sectors)+1)
+	for _, r := range recs[1:] {
+		if r[1] != "" {
+			named[r[1]]++
+		}
+		i := slices.Index(sectors, r[1])
+		if i < 0 {
+			i = len(sectors)
+		}
+		cols[i]++
+	}
+	header := append(append([]string{"Date", "All stocks"}, sectors...), "Other / none")
+	row := []any{d.String(), len(recs) - 1}
+	for _, n := range cols {
+		row = append(row, n)
+	}
+	return []gsheet.Table{
+		{Tab: "Leading sectors", Header: []string{"Date", "Leading sectors"}, Rows: [][]any{{d.String(), leadingSectors(named, 5)}}},
+		{Tab: "Sector counts", Header: header, Rows: [][]any{row}},
+	}
+}
+
+// stocksTable is the day's list, biggest company first.
+func stocksTable(d market.Date, recs [][]string) gsheet.Table {
+	t := gsheet.Table{Tab: "Stocks", Header: []string{"Stock", "Name", "Sector", "Market cap", "As of"}}
+	for _, r := range recs[1:] {
+		t.Rows = append(t.Rows, []any{r[0], r[3], r[1], r[2], d.String()})
+	}
+	return t
 }
