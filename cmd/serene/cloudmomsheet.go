@@ -124,22 +124,29 @@ func cmSheetSync(ctx context.Context, keyFile, id, liveDir, reportsDir string, l
 	if err != nil {
 		return fmt.Errorf("cloudmom sheet: %w", err)
 	}
+	if err := sheetSync(ctx, keyFile, id, filepath.Join(liveDir, "cloudmom-sheet.json"), tables); err != nil {
+		return fmt.Errorf("cloudmom sheet: %w", err)
+	}
+	return nil
+}
+
+// sheetSync upserts tables unless sentFile says the sheet has them already.
+func sheetSync(ctx context.Context, keyFile, id, sentFile string, tables []gsheet.Table) error {
 	now, err := json.Marshal(map[string]any{"sheet": id, "tables": tables})
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(liveDir, "cloudmom-sheet.json")
-	if was, err := os.ReadFile(path); err == nil && string(was) == string(now) {
+	if was, err := os.ReadFile(sentFile); err == nil && string(was) == string(now) {
 		return nil
 	}
 	c, err := openSheet(ctx, keyFile, id)
-	if err == nil {
-		err = c.Upsert(ctx, tables)
-	}
 	if err != nil {
-		return fmt.Errorf("cloudmom sheet: %w", err)
+		return err
 	}
-	return os.WriteFile(path, now, 0o644)
+	if err := c.Upsert(ctx, tables); err != nil {
+		return err
+	}
+	return os.WriteFile(sentFile, now, 0o644)
 }
 
 // cmSheetAlert posts once when the sheet stops taking trades and once when

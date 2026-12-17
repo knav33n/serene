@@ -22,20 +22,24 @@ import (
 // runLiveSTBT trades the two 1DTE STBT straddle cells (nifty_stbt_1dte,
 // sensex_stbt_1dte) with one lot each: on paper by default (orders fill in a
 // live.PaperBook against Kite prices, kept in the state file), on Zerodha
-// NRML with --live. Paper posts the same messages, marked PAPER. It runs every minute
-// 09:15–15:59 IST; each run is one pass per cell (repeated every few seconds
-// while an order is being chased). Everything goes to SLACK_STBT_CHANNEL.
+// NRML with --live. It runs every minute 09:15–15:59 IST; each run is one pass
+// per cell (repeated every few seconds while an order is being chased). With
+// --slack every straddle, open or closed, is kept in the Google Sheet
+// (stbtsheet.go); Slack's SLACK_ALERT_CHANNEL gets only the closed result,
+// failures, skipped entries and halts. Each step is printed (the journal).
 // State is data/live/stbt-<index>.json; closed straddles go to
 // reports/paper_stbt.csv (reports/live_stbt.csv with --live).
 func runLiveSTBT(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("live stbt", flag.ContinueOnError)
-	useSlack := fs.Bool("slack", false, "post everything to SLACK_STBT_CHANNEL")
+	useSlack := fs.Bool("slack", false, "write the Google Sheet, and post closed straddles and failures to SLACK_ALERT_CHANNEL")
 	check := fs.Bool("check", false, "show state, the next entry and today's pick with margin; place nothing")
 	only := fs.String("only", "", "nifty or sensex")
 	liveFlag := fs.Bool("live", false, "place real orders on Zerodha instead of paper trading")
 	liveDir := fs.String("live-dir", "data/live", "live state")
 	report := fs.String("report", "", "closed straddles (default reports/paper_stbt.csv, reports/live_stbt.csv with --live)")
 	costsFile := fs.String("costs", "configs/costs.yaml", "charges schedule")
+	sheet := fs.String("sheet", "1xYEy5rUuM6PxUXppP7-XyBKWVIOABuZlJTwJn0DUAo8", "Google Sheet of every straddle, written with --slack; empty for none")
+	sheetKey := fs.String("sheet-key", "secrets/google-sheets.json", "the service account's key file, when .env has no GOOGLE_SHEETS_KEY")
 	runFor := fs.Duration("for", 50*time.Second, "keep chasing working orders for at most this long")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -48,7 +52,7 @@ func runLiveSTBT(ctx context.Context, args []string) error {
 	var channel string
 	if *useSlack {
 		var err error
-		if client, channel, err = openSlackChannel(ctx, "SLACK_STBT_CHANNEL"); err != nil {
+		if client, channel, err = openSlackChannel(ctx, "SLACK_ALERT_CHANNEL"); err != nil {
 			return err
 		}
 	}
@@ -69,11 +73,17 @@ func runLiveSTBT(ctx context.Context, args []string) error {
 			errs = append(errs, fmt.Errorf("%s: %w", r.Name, err))
 		}
 	}
+	if *useSlack && !*check && *sheet != "" {
+		err := stbtSheetSync(ctx, *sheetKey, *sheet, *liveDir, filepath.Dir(*report), stbtLive)
+		stbtAlertOnce(ctx, client, channel, filepath.Join(*liveDir, "stbt-sheet_alert.json"), "Index STBT Google Sheet", err)
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(errs...)
 }
 
-// stbtAlertOnce posts a failure once and its recovery once, to the STBT
-// channel (the user wants every detail there).
+// stbtAlertOnce posts a failure once and its recovery once.
 func stbtAlertOnce(ctx context.Context, client *slack.Client, channel, path, what string, err error) {
 	if client == nil {
 		return
@@ -91,7 +101,6 @@ func stbtAlertOnce(ctx context.Context, client *slack.Client, channel, path, wha
 
 type stbtState struct {
 	live.STBTState
-	MarkDay string // the day the 15:41 holding mark was posted
 	// Paper is the paper account's orders and positions (paper mode).
 	Paper *live.PaperBook `json:",omitempty"`
 }
@@ -378,6 +387,9 @@ func liveSTBT(ctx context.Context, client *slack.Client, channel string, r live.
 		for _, e := range evs {
 			stbtReport(ctx, client, channel, r, &st.STBTState, e, costs, report)
 		}
+		if st.Halted != "" {
+			return nil // stbtReport has posted it
+		}
 		if err != nil {
 			return err
 		}
@@ -387,12 +399,6 @@ func liveSTBT(ctx context.Context, client *slack.Client, channel string, r live.
 		if err := sleep(ctx, 3*time.Second); err != nil {
 			return err
 		}
-	}
-	// the overnight holding, once after the close on the entry day
-	if st.Active && m >= 15*60+41 && st.MarkDay != today.String() {
-		st.MarkDay = today.String()
-		stbtMark(ctx, client, channel, r, k, &st.STBTState)
-		return writeJSONFile(path, st)
 	}
 	return nil
 }
@@ -407,36 +413,8 @@ func stbtTitle(r live.STBTRules) string {
 		stbtMode(), r.Name, r.Index, r.Entry, r.Exit, r.Wait, r.SL, r.TrailX, r.TrailY, r.Reentry, map[bool]string{true: "y", false: "ies"}[r.Reentry == 1])
 }
 
-func stbtMark(ctx context.Context, client *slack.Client, channel string, r live.STBTRules, k *stbtKite, st *live.STBTState) {
-	var syms []string
-	for _, l := range st.Legs {
-		syms = append(syms, l.Symbol)
-	}
-	ltp, err := k.LTP(ctx, syms)
-	if err != nil {
-		post(ctx, client, channel, fmt.Sprintf(":warning: %s: no quotes for the overnight mark: %v", r.Name, err))
-		return
-	}
-	var parts []string
-	var pnl float64
-	for _, l := range st.Legs {
-		for _, t := range l.Trades {
-			pnl += (t.Entry - t.Exit) * float64(st.Lot)
-		}
-		switch l.State {
-		case live.LegOpen:
-			pnl += (l.Entry - ltp[l.Symbol]) * float64(st.Lot)
-			parts = append(parts, fmt.Sprintf("%.0f %s short @ ₹%.2f, now ₹%.2f, stop ₹%.2f", l.Strike, l.Right, l.Entry, ltp[l.Symbol], l.Stop))
-		case live.LegWait, live.LegRecost:
-			parts = append(parts, fmt.Sprintf("%.0f %s waiting to sell at ₹%.2f (now ₹%.2f)", l.Strike, l.Right, l.Trig, ltp[l.Symbol]))
-		default:
-			parts = append(parts, fmt.Sprintf("%.0f %s done", l.Strike, l.Right))
-		}
-	}
-	post(ctx, client, channel, fmt.Sprintf(":crescent_moon: %s holding overnight into the %s expiry: %s · P&L so far ₹%.0f before charges; orders are placed again at 09:15",
-		r.Name, st.Expiry, strings.Join(parts, "; "), pnl))
-}
-
+// stbtReport prints an event; the close, a skipped entry and a halt also go
+// to Slack.
 func stbtReport(ctx context.Context, client *slack.Client, channel string, r live.STBTRules, st *live.STBTState, e live.STBTEvent,
 	costs *cost.Schedule, report string) {
 	leg := ""
@@ -445,17 +423,17 @@ func stbtReport(ctx context.Context, client *slack.Client, channel string, r liv
 	}
 	switch e.Kind {
 	case "armed":
-		post(ctx, client, channel, fmt.Sprintf(":dart: %s\nArmed %s", stbtTitle(r), e.Text))
+		fmt.Printf("%s\nArmed %s\n", stbtTitle(r), e.Text)
 	case "skip":
 		post(ctx, client, channel, fmt.Sprintf(":double_vertical_bar: %s skipped today's entry: %s", r.Name, e.Text))
 	case "sold":
-		post(ctx, client, channel, fmt.Sprintf(":small_red_triangle_down: %s %s%s", r.Name, leg, e.Text))
+		fmt.Printf("%s %s%s\n", r.Name, leg, e.Text)
 	case "stop":
-		post(ctx, client, channel, fmt.Sprintf(":octagonal_sign: %s %s%s", r.Name, leg, e.Text))
+		fmt.Printf("%s %s%s\n", r.Name, leg, e.Text)
 	case "trail":
-		post(ctx, client, channel, fmt.Sprintf(":arrow_heading_down: %s %strail: %s", r.Name, leg, e.Text))
+		fmt.Printf("%s %strail: %s\n", r.Name, leg, e.Text)
 	case "exit":
-		post(ctx, client, channel, fmt.Sprintf(":leftwards_arrow_with_hook: %s %sexit: %s", r.Name, leg, e.Text))
+		fmt.Printf("%s %sexit: %s\n", r.Name, leg, e.Text)
 	case "halt":
 		check := "check Zerodha now."
 		if !stbtLive {
@@ -466,7 +444,7 @@ func stbtReport(ctx context.Context, client *slack.Client, channel string, r liv
 	case "closed":
 		stbtClosed(ctx, client, channel, r, st, costs, report)
 	default:
-		post(ctx, client, channel, fmt.Sprintf("%s %s%s", r.Name, leg, e.Text))
+		fmt.Println(r.Name, leg+e.Text)
 	}
 }
 
