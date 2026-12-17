@@ -118,6 +118,29 @@ func TestEdgeCalendar(t *testing.T) {
 	}
 }
 
+func TestEdgePostedExit(t *testing.T) {
+	day := market.Date{Year: 2026, Month: 12, Day: 17}
+	start := day.At(9, 40)
+	run := func(spot []float64, exit string) (*edgeTrade, error) {
+		tr, sc, legs := edgeFixture(market.Date{Year: 2026, Month: 12, Day: 29}, spot, [][]float64{{20, 21, 24, 30}, {10, 10, 10, 10}, {5, 5, 5, 5}}, start)
+		tr.ExitAt = exit
+		return tr, edgeReplay(tr, start, sc, legs, 0.1, cost.Zero())
+	}
+	tr, err := run([]float64{915, 915, 915, 915}, "2026-12-17 09:42")
+	if err != nil || tr.Reason != "posted exit" || tr.ClosedAt != "2026-12-17 09:42" || math.Abs(tr.Legs[0].Exit-23.9) > 1e-9 {
+		t.Errorf("closed %q at %s, leg out %.2f, err %v", tr.Reason, tr.ClosedAt, tr.Legs[0].Exit, err)
+	}
+	if s := edgeTables([]edgeTrade{*tr})[0].Rows[0][8]; s != "Closed when they said" {
+		t.Errorf("sheet status %v", s)
+	}
+	if tr, err = run([]float64{915, 890, 915, 915}, "2026-12-17 09:42"); err != nil || tr.Reason != "stop" || tr.ClosedAt != "2026-12-17 09:41" {
+		t.Errorf("stop before the exit: closed %q at %s, err %v", tr.Reason, tr.ClosedAt, err)
+	}
+	if _, err = run([]float64{915, 915, 915, 915}, "2026-12-17 09:40"); err == nil {
+		t.Error("an exit at the entry passed")
+	}
+}
+
 func TestEdgeMCX(t *testing.T) {
 	exp := market.Date{Year: 2026, Month: 12, Day: 23}
 	costs, err := cost.Load("../../configs/costs_mcxopt.yaml")

@@ -46,6 +46,9 @@ type edgeTrade struct {
 	StopAbove float64 `json:"stop_above,omitempty"`
 	// OnFuture puts an NSE trade's stops on the stock's future instead.
 	OnFuture bool `json:"stop_on_future,omitempty"`
+	// ExitAt is when the poster said to get out (2026-12-17 09:42), if they did:
+	// the trade closes at that minute's close, unless its stop came first.
+	ExitAt string `json:"exit,omitempty"`
 	// Exchange is MCX for a commodity, whose stops are on its future, or
 	// empty for an NSE stock.
 	Exchange market.Exchange `json:"exchange,omitempty"`
@@ -273,12 +276,22 @@ func edgeContracts(ctx context.Context, kc *kite.Client, t *edgeTrade) error {
 
 // edgeReplay fills the legs at the close of the entry minute, then closes
 // them in the first minute the stock (or future) hits the stop, if any, at
-// that minute's close, or on expiry day at 15:00, 23:00 for MCX: both settle
+// that minute's close, at the exit the poster gave, or on expiry day at 15:00, 23:00 for MCX: both settle
 // into the stock or future, so it never holds past that.
 func edgeReplay(t *edgeTrade, entry time.Time, spot []kite.Candle, legs [][]kite.Candle, slip float64, costs *cost.Schedule) error {
 	last, exch := t.Expiry.At(15, 0), market.NFO
 	if t.Exchange == market.MCX {
 		last, exch = t.Expiry.At(23, 0), market.MCX
+	}
+	var exit time.Time
+	if t.ExitAt != "" {
+		var err error
+		if exit, err = time.ParseInLocation(edgeTime, t.ExitAt, market.IST); err != nil {
+			return err
+		}
+		if !exit.After(entry) {
+			return fmt.Errorf("exit %s is not after the entry", t.ExitAt)
+		}
 	}
 	at := make([]int, len(legs)) // bars used so far
 	price := func(i int, m time.Time) float64 {
@@ -348,6 +361,8 @@ func edgeReplay(t *edgeTrade, entry time.Time, spot []kite.Candle, legs [][]kite
 		switch {
 		case b.Time.After(entry) && (b.Low < t.StopBelow || t.StopAbove > 0 && b.High >= t.StopAbove):
 			t.Reason = "stop"
+		case !exit.IsZero() && !b.Time.Before(exit):
+			t.Reason = "posted exit"
 		case !b.Time.Before(last):
 			t.Reason = "expiry"
 		default:

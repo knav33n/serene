@@ -90,6 +90,8 @@ func edgeTables(trades []edgeTrade) []gsheet.Table {
 		switch t.Reason {
 		case "stop":
 			status = "Stopped out"
+		case "posted exit":
+			status = "Closed when they said"
 		case "expiry":
 			status = "Closed at expiry"
 		}
