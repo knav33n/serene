@@ -372,6 +372,22 @@ deploy/hearth/env.sh                  # .env -> SSM /serene/env
 deploy/hearth/deploy.sh               # HEAD -> hearth
 ```
 
+## We trade (Telegram)
+
+Records the "We trade" channel's own trades; nothing here places an order. Telegram is read as your
+own account, because a bot sees a channel only if its admin adds it, and nothing is sent or marked as
+read.
+
+```
+serene telegram login                 # once; needs TELEGRAM_API_ID and TELEGRAM_API_HASH in .env
+serene telegram day 2026-12-15        # posts.json and photos -> ~/INSIGHTS/wetrade/2026-12-15/
+serene telegram trades 2026-12-15     # check trades.json there; --sheet writes the We Trade sheet
+```
+
+The strikes and prices are only in the photos, so `trades.json` is written by hand from them (ask
+Claude Code). `trades` works out the P&L from its prices and compares it with the realised total on the
+channel's screen. `secrets/telegram.session` is a full login to the account: don't copy it.
+
 ## Writing a strategy
 
 Implement `strategy.Strategy` in `internal/strategies`, and add it to the
