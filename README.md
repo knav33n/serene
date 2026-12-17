@@ -208,7 +208,7 @@ kept under `bhav_fo/`:
 
 `fyers all` sleeps to the next day when the daily budget is spent. When the
 token expires (06:30 IST daily) it posts to Slack (`SLACK_TOKEN`,
-`SLACK_CHANNEL`) and resumes once `serene auth` has stored a new token. The
+`SLACK_ALERT_CHANNEL`, else `SLACK_CHANNEL`) and resumes once `serene auth` has stored a new token. The
 client stays under the plan's rate limits and stops on a rate-limit error,
 because Fyers blocks the account for the day after repeated breaches; daily
 usage is kept in `fetch/usage.json`. An expiry with no known lot is skipped and

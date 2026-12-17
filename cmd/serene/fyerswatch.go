@@ -15,12 +15,13 @@ import (
 	"syscall"
 	"time"
 
+	"serene/internal/auth"
 	"serene/internal/market"
 	"serene/internal/slack"
 )
 
 // runFyersWatch supervises `serene fyers sync` until it finishes: it keeps one
-// Slack message (SLACK_CHANNEL) updated with the sync's latest log line every
+// Slack message (openDownloadSlack) updated with the sync's latest log line every
 // --every, restarts the sync when it exits with an error (backing off from 1 to
 // 15 minutes), and posts when it completes. A sync already running, such as
 // one started before the watch, is waited out first and then run once more,
@@ -33,7 +34,7 @@ func runFyersWatch(ctx context.Context, args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	c, channel, err := openSlackChannel(ctx, "SLACK_CHANNEL")
+	c, channel, err := openDownloadSlack(ctx)
 	if err != nil {
 		return err
 	}
@@ -84,6 +85,19 @@ func runFyersWatch(ctx context.Context, args []string) error {
 		}
 		backoff = min(backoff*2, 15*time.Minute)
 	}
+}
+
+// openDownloadSlack opens the channel for the Fyers download's messages:
+// SLACK_ALERT_CHANNEL, or SLACK_CHANNEL without it.
+func openDownloadSlack(ctx context.Context) (*slack.Client, string, error) {
+	if err := auth.LoadDotEnv(".env"); err != nil {
+		return nil, "", err
+	}
+	env := "SLACK_ALERT_CHANNEL"
+	if os.Getenv(env) == "" {
+		env = "SLACK_CHANNEL"
+	}
+	return openSlackChannel(ctx, env)
 }
 
 type fyersWatch struct {

@@ -156,8 +156,8 @@ func waitForToken(ctx context.Context, s *fyersSession) error {
 	old := s.client.Token.Reveal()
 	msg := "Fyers token expired: the full history download is paused. Log in with `serene auth` to resume."
 	stamp("%s", msg)
-	if dm, err := openSlack(ctx); err == nil {
-		if err := dm.client.Post(ctx, dm.channel, msg); err != nil {
+	if c, channel, err := openDownloadSlack(ctx); err == nil {
+		if err := c.Post(ctx, channel, msg); err != nil {
 			stamp("slack: %v", err)
 		}
 	} else {
