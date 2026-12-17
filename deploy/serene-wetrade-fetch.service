@@ -1,0 +1,11 @@
+[Unit]
+Description=serene We trade fetch: the Telegram channel's posts and photos of the day into ~/INSIGHTS/wetrade
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Workspace/serene
+# One at a time: both fetches use the same Telegram login.
+ExecStart=/usr/bin/flock %t/serene-telegram.lock %h/.local/bin/serene telegram day -chat "We trade"
+TimeoutStartSec=10min

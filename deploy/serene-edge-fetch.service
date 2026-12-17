@@ -1,0 +1,11 @@
+[Unit]
+Description=serene Traders Edge fetch: the Telegram group's posts and photos of the day into ~/INSIGHTS/traders-edge
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Workspace/serene
+# One at a time: both fetches use the same Telegram login.
+ExecStart=/usr/bin/flock %t/serene-telegram.lock %h/.local/bin/serene telegram day -chat "Traders Edge" -dir %h/INSIGHTS/traders-edge
+TimeoutStartSec=10min

@@ -1,0 +1,12 @@
+[Unit]
+Description=serene Traders Edge fetch, every 2 hours 10:00–22:00 and 23:55 IST on weekdays
+
+[Timer]
+# Its MCX trades run until MCX closes (23:30, or 23:55 in the US winter). Each run
+# fetches the whole day, so the next one makes up for a miss.
+OnCalendar=Mon..Fri 10..22/2:00 Asia/Kolkata
+OnCalendar=Mon..Fri 23:55 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target
