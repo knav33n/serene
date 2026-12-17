@@ -27,6 +27,7 @@ func runResearchCloudMom(ctx context.Context, args []string) error {
 	from := fs.String("from", "2026-01-01", "first entry day")
 	to := fs.String("to", "2026-11-27", "last day")
 	slipTicks := fs.Float64("slip-ticks", 1, "ticks against every fill")
+	trail := fs.Float64("trail", mcx.CloudMomAggressive.TrailMult, "trailing stop distance in ATR14s")
 	out := fs.String("trades", "reports/cloudmom_trades.csv", "every trade")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -58,8 +59,10 @@ func runResearchCloudMom(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		cs := mcx.NewCMContracts(candles, mcx.CloudMomAggressive)
-		ts := mcx.SimulateCM(cs, mcx.CloudMomAggressive, f, t, *slipTicks*spec.Tick.Rupees(), spec.Multiplier)
+		prm := mcx.CloudMomAggressive
+		prm.TrailMult = *trail
+		cs := mcx.NewCMContracts(candles, prm)
+		ts := mcx.SimulateCM(cs, prm, f, t, *slipTicks*spec.Tick.Rupees(), spec.Multiplier)
 		var net float64
 		wins := 0
 		for _, x := range ts {
