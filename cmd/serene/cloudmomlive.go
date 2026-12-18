@@ -14,7 +14,6 @@ import (
 	"time"
 	_ "time/tzdata" // America/New_York for MCX's US-DST close
 
-	"serene/internal/auth"
 	"serene/internal/cost"
 	"serene/internal/kite"
 	"serene/internal/live"
@@ -58,13 +57,14 @@ func (f cmFrame) strategy(name string) string {
 // candle of the day (23:00) is decided 5 minutes before the close so its
 // order can still trade. State: data/live/cloudmom-<NAME>.json (1h) and
 // cloudmom-<NAME>-2h.json; the first run writes it, and only candles closing
-// after that are traded. With --slack every trade, open or closed, is also
-// kept in the Google Sheet (cloudmomsheet.go).
+// after that are traded. With --slack every trade, open or closed, is kept in
+// the Google Sheet (cloudmomsheet.go); Slack's SLACK_ALERT_CHANNEL gets only
+// the closed trade (its entry, exit and P&L), halts and failures. Everything
+// else is printed (the journal).
 func runLiveCloudMom(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("live cloudmom", flag.ContinueOnError)
 	names := fs.String("names", strings.Join(cmNames, ","), "commodities")
-	useSlack := fs.Bool("slack", false, "post signals, orders, fills and P&L to --channel")
-	channelS := fs.String("channel", "C0CGPBDNDB5", "Slack channel for CloudMomentum")
+	useSlack := fs.Bool("slack", false, "write the Google Sheet, and post closed trades, halts and failures to SLACK_ALERT_CHANNEL")
 	costsFile := fs.String("costs", "configs/costs_mcx.yaml", "charges schedule")
 	liveDir := fs.String("live-dir", "data/live", "live state")
 	report := fs.String("report", "", "closed trades (default reports/paper_cloudmom.csv, reports/live_cloudmom.csv with --live)")
@@ -88,16 +88,8 @@ func runLiveCloudMom(ctx context.Context, args []string) error {
 	var client *slack.Client
 	var channel string
 	if *useSlack {
-		if err := auth.LoadDotEnv(".env"); err != nil {
-			return err
-		}
-		token := os.Getenv("SLACK_TOKEN")
-		if token == "" {
-			return errors.New("--slack needs SLACK_TOKEN in .env")
-		}
-		client = slack.New(token)
 		var err error
-		if channel, err = client.Resolve(ctx, *channelS); err != nil {
+		if client, channel, err = openSlackChannel(ctx, "SLACK_ALERT_CHANNEL"); err != nil {
 			return err
 		}
 	}
@@ -615,7 +607,16 @@ func readingsText(f *mcx.CMFrame, j int) string {
 	return b.String()
 }
 
-// post sends the run's events to Slack; fills carry P&L and go to the report.
+// cmToSlack: Slack gets a trade once, when it closes, and halts.
+func cmToSlack(e live.MCXEvent) bool {
+	if e.Fill != nil {
+		return e.Fill.Close
+	}
+	return strings.Contains(e.Text, "halted")
+}
+
+// post prints the run's events and sends cmToSlack's to Slack; a close carries
+// its entry and P&L and goes to the report.
 func (r *cmRun) post(strat string, spec mcx.Spec, st *live.CMState) {
 	for _, e := range r.evs {
 		text := e.Text
@@ -627,11 +628,9 @@ func (r *cmRun) post(strat string, spec mcx.Spec, st *live.CMState) {
 			if f.Close && f.Why != st.Reason {
 				text += " · " + st.Reason
 			}
-		} else if strings.Contains(text, "halted") && r.client != nil {
-			postAlert(r.ctx, r.client, r.channel, text)
 		}
 		fmt.Println(text)
-		if r.client != nil {
+		if r.client != nil && cmToSlack(e) {
 			if err := r.client.Post(r.ctx, r.channel, text); err != nil {
 				fmt.Fprintln(os.Stderr, "slack:", err)
 			}

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"serene/internal/live"
 	"serene/internal/market"
 )
 
@@ -39,6 +40,23 @@ func TestCMBoundary(t *testing.T) {
 		cl, st, ok := cmBoundary(c.at, c.min)
 		if ok != c.ok || ok && (cl.Format("15:04") != c.close || st.Format("15:04") != c.from) {
 			t.Errorf("%s %dm: %s %s %v", c.at.Format("15:04"), c.min, cl.Format("15:04"), st.Format("15:04"), ok)
+		}
+	}
+}
+
+func TestCMToSlack(t *testing.T) {
+	for _, c := range []struct {
+		e    live.MCXEvent
+		want bool
+	}{
+		{live.MCXEvent{Fill: &live.MCXFill{}}, false},
+		{live.MCXEvent{Fill: &live.MCXFill{Close: true}}, true},
+		{live.MCXEvent{Text: ":bell: *cloudmom_goldm signal: LONG*"}, false},
+		{live.MCXEvent{Text: "cloudmom_goldm stop placed: SL sell 1 lot"}, false},
+		{live.MCXEvent{Text: ":octagonal_sign: *cloudmom_goldm halted:* rejected"}, true},
+	} {
+		if got := cmToSlack(c.e); got != c.want {
+			t.Errorf("%+v: %v", c.e, got)
 		}
 	}
 }
