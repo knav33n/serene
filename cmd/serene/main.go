@@ -123,6 +123,9 @@ const usage = `serene researches and trades Indian index options.
   serene telegram day         [--chat "We trade"] [DATE]   (save a day's posts and photos, default today, to ~/INSIGHTS/wetrade/<day>)
   serene telegram trades      [--sheet] [DATE]   (check that day's trades.json, read by hand from the photos, against the total on their screen; --sheet: write it to the We Trade sheet's Telegram tab)
 
+  serene google login         [--folder ID]   (sign this machine in to Google as you, for new sheets only: it reaches the folder you select and files serene made)
+  serene google sheet NAME    [--folder ID]   (make a Google Sheet in that Drive folder, shared with the service account; prints its link, also when it is already there)
+
   serene slack delete         --channel NAME [--yes]   (delete the app's own messages and thread replies in a channel; counts only without --yes)
 
 Not built yet:
@@ -199,6 +202,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if len(args) > 1 && args[0] == "telegram" {
 		return runTelegram(ctx, args[1], args[2:])
+	}
+	if len(args) > 1 && args[0] == "google" {
+		return runGoogle(ctx, args[1], args[2:])
 	}
 	if len(args) < 2 {
 		fmt.Print(usage)

@@ -388,6 +388,24 @@ The strikes and prices are only in the photos, so `trades.json` is written by ha
 Claude Code). `trades` works out the P&L from its prices and compares it with the realised total on the
 channel's screen. `secrets/telegram.session` is a full login to the account: don't copy it.
 
+## Google Sheets
+
+A service account (`secrets/google-sheets.json`, hearth's `GOOGLE_SHEETS_*`) fills the sheets. It has no
+Drive storage, so new sheets are made as you, in one Drive folder, and shared with it. Set up once, in
+the service account's Google Cloud project:
+
+1. Enable the Google Drive API and the Google Picker API.
+2. Google Auth platform: set up the consent screen (External) and publish the app. In "Testing", Google
+   ends the login after 7 days.
+3. Clients > Create client > Desktop app; save its JSON as `secrets/google-client.json`.
+
+```sh
+serene google login                   # once: sign in and select the folder
+serene google sheet "Name"            # makes it, or finds it again; prints the link
+```
+
+`secrets/google-user.token` reaches only that folder and the files serene made. It stays on this machine.
+
 ## Writing a strategy
 
 Implement `strategy.Strategy` in `internal/strategies`, and add it to the
