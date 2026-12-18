@@ -84,7 +84,7 @@ func TestDepthRecordReplay(t *testing.T) {
 	}
 	reports := t.TempDir()
 	o := depthOpts{dir: dir, reports: reports}
-	if err := depthClose(r, o, costs, nil, nil); err != nil {
+	if err := depthClose(r, o, costs); err != nil {
 		t.Fatal(err)
 	}
 	hist, err := readDepthRows(filepath.Join(reports, "paper_obi.csv"))
@@ -92,7 +92,7 @@ func TestDepthRecordReplay(t *testing.T) {
 		t.Fatalf("report %+v %v", hist, err)
 	}
 	// Once a day: a second close adds nothing.
-	if err := depthClose(r, o, costs, nil, nil); err != nil {
+	if err := depthClose(r, o, costs); err != nil {
 		t.Fatal(err)
 	}
 	if hist, _ = readDepthRows(filepath.Join(reports, "paper_obi.csv")); len(hist) != 1 {

@@ -23,7 +23,6 @@ import (
 	"serene/internal/fyers"
 	"serene/internal/market"
 	"serene/internal/paper"
-	"serene/internal/slack"
 	"serene/internal/upstox"
 )
 
@@ -35,9 +34,11 @@ import (
 // Fyers' TBT socket (50 levels) and Upstox's feed (full_d30, 30 levels on
 // Upstox Plus, else 5), records every frame to data/depth/<day>/, and paper
 // trades OBI and OFI (internal/paper/imbalance.go) on each feed separately:
-// four books. Nothing is posted during the day (user's choice); at 15:20 each
-// channel gets one summary of its strategy on both feeds, and the trades go
-// to reports/paper_<strategy>.csv. A restart replays the day's recorded
+// four books. Each trade goes to the "Order Flow" Google Sheet as it opens and
+// closes (depthsheet.go), a tab for each book, and nothing to Slack (user,
+// 2026-12-18: "no more slack updates for it only google sheet updates"). At
+// 15:20 the day's trades go to reports/paper_<strategy>.csv and a summary of
+// each strategy to the journal. A restart replays the day's recorded
 // frames first, so it picks up where it was.
 const (
 	depthStart   = 9*60 + 14
@@ -47,13 +48,10 @@ const (
 
 var depthFeeds = []string{"fyers", "upstox"}
 
-var depthChannels = map[string]string{paper.OBI: "SLACK_OBI_CHANNEL", paper.OFI: "SLACK_OFI_CHANNEL"}
-
 var depthTitles = map[string]string{paper.OBI: "Order Book Imbalance", paper.OFI: "Order Flow Imbalance"}
 
 type depthOpts struct {
 	dir, paperDir, costs, upMode, reports string
-	slack                                 bool
 }
 
 func runDepth(ctx context.Context, args []string) error {
@@ -64,7 +62,8 @@ func runDepth(ctx context.Context, args []string) error {
 	fs.StringVar(&o.costs, "costs", "configs/costs.yaml", "charges schedule")
 	fs.StringVar(&o.upMode, "upstox-mode", upstox.ModeFullD30, "Upstox feed mode: full_d30 (30 levels, Upstox Plus) or full (5)")
 	fs.StringVar(&o.reports, "reports", "reports", "where paper_obi.csv and paper_ofi.csv go")
-	fs.BoolVar(&o.slack, "slack", false, "post each day's summary to SLACK_OBI_CHANNEL / SLACK_OFI_CHANNEL")
+	sheetID := fs.String("sheet", "", "Google Sheet to write every trade to; empty for none")
+	sheetKey := fs.String("sheet-key", "secrets/google-sheets.json", "the service account's key file, when .env has no GOOGLE_SHEETS_KEY")
 	until := fs.String("until", "2027-01-01", "last day of the forward test")
 	replay := fs.String("replay", "", "re-run a recorded day (YYYY-MM-DD) and print its trades; read-only")
 	probe := fs.Duration("probe", 0, "connect both feeds to the day's ATM CE/PE now, print what comes for this long, record nothing")
@@ -96,16 +95,11 @@ func runDepth(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	var sc *slack.Client
-	channels := map[string]string{}
-	if o.slack {
-		for s, env := range depthChannels {
-			c, ch, err := openSlackChannel(ctx, env)
-			if err != nil {
-				return err
-			}
-			sc, channels[s] = c, ch
-		}
+	var sheet *depthSheet
+	if *sheetID != "" {
+		sheet = newDepthSheet(*sheetKey, *sheetID, o.dir)
+		go sheet.run(ctx)
+		sheet.update(o.reports, nil, costs)
 	}
 	for {
 		now := time.Now().In(market.IST)
@@ -121,7 +115,7 @@ func runDepth(ctx context.Context, args []string) error {
 			}
 			continue
 		}
-		err := depthDay(ctx, d, o, costs, sc, channels)
+		err := depthDay(ctx, d, o, costs, sheet)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -351,7 +345,7 @@ func replayFrames(r *depthRun, frames []depthFrame) {
 }
 
 // depthDay runs one session: contracts, frames, books, the 15:20 summary.
-func depthDay(ctx context.Context, d market.Date, o depthOpts, costs *cost.Schedule, sc *slack.Client, channels map[string]string) error {
+func depthDay(ctx context.Context, d market.Date, o depthOpts, costs *cost.Schedule, sheet *depthSheet) error {
 	var legs []depthLeg
 	ok, err := readJSONFile(depthLegsPath(o.dir, d), &legs)
 	if err != nil {
@@ -405,9 +399,11 @@ func depthDay(ctx context.Context, d market.Date, o depthOpts, costs *cost.Sched
 	for _, l := range legs {
 		fs, us = append(fs, l.Fyers), append(us, l.UpstoxKey)
 	}
-	go keepStreaming(ctx, r, "fyers", func(ctx context.Context) error { return streamFyers(ctx, fs, in) }, sc, channels[paper.OBI], o.dir, d)
-	go keepStreaming(ctx, r, "upstox", func(ctx context.Context) error { return streamUpstox(ctx, us, o.upMode, in) }, sc, channels[paper.OBI], o.dir, d)
+	go keepStreaming(ctx, r, "fyers", func(ctx context.Context) error { return streamFyers(ctx, fs, in) })
+	go keepStreaming(ctx, r, "upstox", func(ctx context.Context) error { return streamUpstox(ctx, us, o.upMode, in) })
 
+	sheet.update(o.reports, r, costs)
+	written := r.tradeCount()
 	sec := time.NewTicker(time.Second)
 	defer sec.Stop()
 	flush := time.NewTicker(5 * time.Second)
@@ -417,7 +413,7 @@ func depthDay(ctx context.Context, d market.Date, o depthOpts, costs *cost.Sched
 		case <-ctx.Done():
 			r.tick(time.Now())
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return depthClose(r, o, costs, sc, channels)
+				return depthClose(r, o, costs)
 			}
 			return ctx.Err()
 		case f := <-in:
@@ -427,8 +423,12 @@ func depthDay(ctx context.Context, d market.Date, o depthOpts, costs *cost.Sched
 			r.apply(f)
 		case now := <-sec.C:
 			r.tick(now)
+			if n := r.tradeCount(); n != written {
+				sheet.update(o.reports, r, costs)
+				written = n
+			}
 			if minuteOfDay(now) >= depthSummary {
-				if err := depthClose(r, o, costs, sc, channels); err != nil {
+				if err := depthClose(r, o, costs); err != nil {
 					fmt.Fprintln(os.Stderr, "depth: summary:", err)
 				}
 			}
@@ -442,31 +442,24 @@ func depthDay(ctx context.Context, d market.Date, o depthOpts, costs *cost.Sched
 	}
 }
 
-// keepStreaming reconnects a feed until ctx ends, noting the gaps; a feed
-// still down 5 minutes into the session is alerted once a day.
-func keepStreaming(ctx context.Context, r *depthRun, feed string, stream func(context.Context) error, sc *slack.Client, channel, dir string, d market.Date) {
-	marker := filepath.Join(dir, d.String(), feed+".down")
+// keepStreaming reconnects a feed until ctx ends, noting the gaps.
+func keepStreaming(ctx context.Context, r *depthRun, feed string, stream func(context.Context) error) {
 	for ctx.Err() == nil {
-		start := time.Now()
 		err := stream(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		fmt.Fprintf(os.Stderr, "depth: %s: %v\n", feed, err)
-		now := time.Now().In(market.IST)
-		r.gap(feed, now)
-		if time.Since(start) < time.Minute && minuteOfDay(now) >= 9*60+20 && !fileExists(marker) {
-			alertOnce(ctx, sc, channel, marker, "depth test "+feed+" feed", err)
-		}
+		r.gap(feed, time.Now())
 		if sleepCtx(ctx, 10*time.Second) != nil {
 			return
 		}
 	}
 }
 
-// depthClose writes the day's trades and posts the summaries, once a day
+// depthClose writes the day's trades and prints the summaries, once a day
 // (a marker file per strategy).
-func depthClose(r *depthRun, o depthOpts, costs *cost.Schedule, sc *slack.Client, channels map[string]string) error {
+func depthClose(r *depthRun, o depthOpts, costs *cost.Schedule) error {
 	for _, s := range paper.Strategies() {
 		marker := filepath.Join(o.dir, r.day.String(), s+".done")
 		if fileExists(marker) {
@@ -492,11 +485,6 @@ func depthClose(r *depthRun, o depthOpts, costs *cost.Schedule, sc *slack.Client
 		}
 		text := depthSummaryText(r, s, costs, hist)
 		fmt.Println(text)
-		if sc != nil {
-			if err := sc.Post(context.Background(), channels[s], text); err != nil {
-				return err
-			}
-		}
 		if err := os.WriteFile(marker, []byte(time.Now().Format(time.RFC3339)+"\n"), 0o644); err != nil {
 			return err
 		}
