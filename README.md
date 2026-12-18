@@ -388,6 +388,19 @@ The strikes and prices are only in the photos, so `trades.json` is written by ha
 Claude Code). `trades` works out the P&L from its prices and compares it with the realised total on the
 channel's screen. `secrets/telegram.session` is a full login to the account: don't copy it.
 
+## Trader's Edge (WhatsApp)
+
+Saves the group's posts and photos; it sends nothing. It reads WhatsApp Web in a Chrome window of its
+own, by hand only, and breaks when WhatsApp changes that page. Opening the chat marks it as read.
+
+```
+serene whatsapp login                 # once: scan the QR code, then close the window
+serene whatsapp day 2026-12-17        # whatsapp.json and wa-*.jpg -> ~/INSIGHTS/traders-edge/2026-12-17/
+serene whatsapp all                   # every day the page still shows
+```
+
+`~/.local/share/serene/whatsapp-chrome` is a full login to the account: don't copy it.
+
 ## Google Sheets
 
 A service account (`secrets/google-sheets.json`, hearth's `GOOGLE_SHEETS_*`) fills the sheets. It has no

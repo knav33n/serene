@@ -122,6 +122,9 @@ const usage = `serene researches and trades Indian index options.
   serene telegram chats       (the channels and groups the account is in, with their ids)
   serene telegram day         [--chat "We trade"] [DATE]   (save a day's posts and photos, default today, to ~/INSIGHTS/wetrade/<day>)
   serene telegram trades      [--sheet] [DATE]   (check that day's trades.json, read by hand from the photos, against the total on their screen; --sheet: write it to the We Trade sheet's Telegram tab)
+  serene whatsapp login       (scan WhatsApp Web's QR code in a Chrome profile of its own)
+  serene whatsapp day         [--chat NAME] [DATE]   (save a day's posts and photos of The Trader's Edge group, default today, to ~/INSIGHTS/traders-edge/<day>)
+  serene whatsapp all         (the same for everything WhatsApp Web still shows)
 
   serene google login         [--folder ID]   (sign this machine in to Google as you, for new sheets only: it reaches the folder you select and files serene made)
   serene google sheet NAME    [--folder ID]   (make a Google Sheet in that Drive folder, shared with the service account; prints its link, also when it is already there)
@@ -199,6 +202,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "backup" {
 		return runBackup(ctx, args[1:])
+	}
+	if len(args) > 1 && args[0] == "whatsapp" {
+		return runWhatsApp(ctx, args[1], args[2:])
 	}
 	if len(args) > 1 && args[0] == "telegram" {
 		return runTelegram(ctx, args[1], args[2:])
