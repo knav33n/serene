@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -130,4 +131,69 @@ func edgePayoff(t *edgeTrade) (loss, profit float64) {
 		loss = math.Inf(-1)
 	}
 	return loss, profit
+}
+
+// The posters' own trades have a tab to themselves, apart from the paper ones.
+// It comes only from the trades file, so deploy/hearth/edge.sh writes it.
+const edgeTheirTab = "Their trades"
+
+var edgeTheirHeader = []string{"ID", "Stock", "Trade", "Posted by", "Entry at", "Entry prices", "Stop loss", "Exit at",
+	"Exit prices", "P&L they posted ₹", "Why they took it", "Why they closed"}
+
+func runEdgePosted(ctx context.Context, file, key, sheet string) error {
+	var trades []edgeTrade
+	if ok, err := readJSONFile(file, &trades); err != nil || !ok {
+		return errors.Join(err, fmt.Errorf("no trades read from %s", file))
+	}
+	t, err := edgeTheirTable(trades)
+	if err != nil {
+		return err
+	}
+	c, err := openSheet(ctx, key, sheet)
+	if err != nil {
+		return err
+	}
+	if err := c.Upsert(ctx, []gsheet.Table{t}); err != nil {
+		return err
+	}
+	fmt.Printf("%s: %d trades\n", edgeTheirTab, len(t.Rows))
+	return nil
+}
+
+func edgeTheirTable(trades []edgeTrade) (gsheet.Table, error) {
+	tb := gsheet.Table{Tab: edgeTheirTab, Header: edgeTheirHeader}
+	for i := range trades {
+		t := &trades[i]
+		var legs, in, out []string
+		for _, l := range t.Legs {
+			side, n := "Buy", l.Lots
+			if n < 0 {
+				side, n = "Sell", -n
+			}
+			legs = append(legs, fmt.Sprintf("%s %d × %g %s %s", side, n, l.Strike, l.Right, t.legExpiry(l).At(0, 0).Format("2 Jan")))
+			in = append(in, fmt.Sprintf("%g", l.Posted))
+		}
+		stop := strings.ToUpper(t.stopText()[:1]) + t.stopText()[1:]
+		exit, why, pnl := "Open", "", any("")
+		if p := t.Theirs; p != nil {
+			if p.Stop != "" {
+				stop = p.Stop
+			}
+			if p.Exit != "" {
+				if len(p.Prices) != 0 && len(p.Prices) != len(t.Legs) {
+					return tb, fmt.Errorf("trade %s: %d exit prices for %d legs", t.ID, len(p.Prices), len(t.Legs))
+				}
+				exit, why = p.Exit, p.Why
+				for _, x := range p.Prices {
+					out = append(out, fmt.Sprintf("%g", x))
+				}
+				if p.PnL != nil {
+					pnl = *p.PnL
+				}
+			}
+		}
+		tb.Rows = append(tb.Rows, []any{t.ID, t.Stock, strings.Join(legs, ", "), strings.TrimSuffix(t.Source, " (WhatsApp)"), t.Entry,
+			strings.Join(in, " / "), stop, exit, strings.Join(out, " / "), pnl, t.Why, why})
+	}
+	return tb, nil
 }

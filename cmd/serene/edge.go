@@ -49,6 +49,9 @@ type edgeTrade struct {
 	// ExitAt is when the poster said to get out (2026-12-17 09:42), if they did:
 	// the trade closes at that minute's close, unless its stop came first.
 	ExitAt string `json:"exit,omitempty"`
+	// Theirs is what the poster did with the trade, for the sheet's own tab; the
+	// paper trade doesn't use it.
+	Theirs *edgePosted `json:"theirs,omitempty"`
 	// Exchange is MCX for a commodity, whose stops are on its future, or
 	// empty for an NSE stock.
 	Exchange market.Exchange `json:"exchange,omitempty"`
@@ -71,6 +74,15 @@ type edgeTrade struct {
 	Best      float64 `json:"best"`
 }
 
+// edgePosted is how a trade ended for its poster, as they posted it.
+type edgePosted struct {
+	Exit   string    `json:"exit,omitempty"`   // when they posted it
+	Prices []float64 `json:"prices,omitempty"` // one a leg
+	PnL    *float64  `json:"pnl,omitempty"`
+	Why    string    `json:"why,omitempty"`
+	Stop   string    `json:"stop,omitempty"` // their stop, when it's one the paper trade can't watch
+}
+
 const edgeTime = "2006-01-02 15:04"
 
 // runEdge paper trades the WhatsApp "Traders edge" ideas (no orders). Each
@@ -85,8 +97,12 @@ func runEdge(ctx context.Context, args []string) error {
 	mcxCosts := fs.String("mcx-costs", "configs/costs_mcxopt.yaml", "charges schedule for MCX options")
 	sheet := fs.String("sheet", "1t4l5rvH4e7Dho-g9-6nQap55bCWUaBBmRRRqYtz26yY", "Google Sheet to keep up to date; empty for none")
 	key := fs.String("sheet-key", "secrets/google-sheets.json", "the service account's key file, when .env has no GOOGLE_SHEETS_KEY")
+	posted := fs.Bool("posted", false, "only write the posters' own entries and exits to the sheet's "+edgeTheirTab+" tab")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *posted {
+		return runEdgePosted(ctx, *file, *key, *sheet)
 	}
 	costs, err := cost.Load(*costsFile)
 	if err != nil {

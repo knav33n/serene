@@ -180,3 +180,24 @@ func TestEdgeStopText(t *testing.T) {
 		}
 	}
 }
+
+func TestEdgeTheirTable(t *testing.T) {
+	pnl := -5.0
+	legs := []edgeLeg{{Strike: 100, Right: "CE", Lots: 1, Posted: 2.5}, {Strike: 110, Right: "CE", Lots: -2, Posted: 1}}
+	exp := market.Date{Year: 2026, Month: 12, Day: 29}
+	tb, err := edgeTheirTable([]edgeTrade{{ID: "1", Expiry: exp, StopBelow: 90, Legs: legs},
+		{ID: "2", Expiry: exp, Legs: legs, Theirs: &edgePosted{Exit: "x", Prices: []float64{1, 2}, PnL: &pnl, Why: "w", Stop: "premium"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := tb.Rows[0], tb.Rows[1]
+	if len(a) != len(tb.Header) || a[2] != "Buy 1 × 100 CE 29 Dec, Sell 2 × 110 CE 29 Dec" || a[5] != "2.5 / 1" || a[6] != "Below 90" || a[7] != "Open" || a[9] != "" {
+		t.Error("open:", a)
+	}
+	if b[6] != "premium" || b[7] != "x" || b[8] != "1 / 2" || b[9] != -5.0 || b[11] != "w" {
+		t.Error("closed:", b)
+	}
+	if _, err := edgeTheirTable([]edgeTrade{{ID: "3", Expiry: exp, Legs: legs, Theirs: &edgePosted{Exit: "x", Prices: []float64{1}}}}); err == nil {
+		t.Error("a missing exit price was taken")
+	}
+}
