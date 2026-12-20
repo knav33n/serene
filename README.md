@@ -408,6 +408,18 @@ Trading with SD sheet: Trades has the positions he says he took, Watchlist the r
 runs it after the Traders Edge trades. He posts no exits; the stop is the "Max stop" in his chart's table,
 unless he wrote one.
 
+## NIFTY leg selling (paper)
+
+`serene paper legsell` forward tests backtest101's frozen rules; it places no orders. At 09:30 it picks the
+call and the put nearest ₹100 (strikes in 100s, ₹90–130 first) of the first expiry after today. It sells each
+one after a 1m close 3% below its 09:30 price, stops it on a 1m close 30% above its sale price, and closes
+what is left at 09:25 the next trading day. Sales fill at the live bid and exits at the ask. Size is ₹10 lakh
+× 2% ÷ 200 points: 1 lot at 65.
+
+hearth runs it every minute (`serene-legsell.timer`). Every leg is in `data/live/legsell.json` and the
+[NIFTY Leg Selling](https://docs.google.com/spreadsheets/d/1z3Cmno5twGQ7cayE0XY78i8BpOdETKSVzXeJYpYGX0Q) sheet;
+failures go to `SLACK_ALERT_CHANNEL`. `--check` shows the next expiry, prices and open legs.
+
 ## Google Sheets
 
 A service account (`secrets/google-sheets.json`, hearth's `GOOGLE_SHEETS_*`) fills the sheets. It has no

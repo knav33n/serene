@@ -1,0 +1,13 @@
+[Unit]
+Description=serene paper legsell, one pass a minute through the trading day
+
+[Timer]
+# Strikes 09:31, sales until 15:28, stops until options close at 15:40, the rest
+# closed at 09:25 the next trading day. Holidays and other minutes do nothing.
+# Twelve seconds in, so the minute that just closed is in Kite's candles.
+OnCalendar=Mon..Fri *-*-* 09..15:*:12 Asia/Kolkata
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
