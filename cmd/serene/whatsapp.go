@@ -25,16 +25,26 @@ import (
 
 // WhatsApp has no way to read a group as one of its members, so this reads
 // WhatsApp Web in a real Chrome, in a profile of its own where the user has
-// scanned the QR code. It opens one chat, scrolls up and saves what the page
+// scanned the QR code. It opens each chat, scrolls up and saves what the page
 // shows; it sends nothing. Opening the chat does mark it as read. The profile
 // is a full login to the account: it stays on this machine, outside the repo
 // and the backups. Run by hand, not on a timer (the user's choice).
 
 const (
 	waURL  = "https://web.whatsapp.com/"
-	waChat = "The Trader’s Edge: Trial"
 	waFile = "whatsapp.json"
 )
+
+// waSource is a chat that one run reads, and its directory under ~/INSIGHTS.
+type waSource struct {
+	Chat, Dir string
+	Channel   bool // in the Channels tab, not the chat list
+}
+
+var waSources = []waSource{
+	{Chat: "The Trader’s Edge: Trial", Dir: "traders-edge"},
+	{Chat: "Multi-Asset Trading with SD", Dir: "multi-asset-sd", Channel: true},
+}
 
 //go:embed whatsapp.js
 var waScript string
@@ -353,26 +363,54 @@ func (s *waSeen) add(rows []waRow) {
 	}
 }
 
+// waSpan is the days to save; a zero end is open.
+type waSpan struct{ from, to market.Date }
+
+func (s waSpan) has(d market.Date) bool {
+	return !d.Before(s.from) && (s.to == market.Date{} || !s.to.Before(d))
+}
+
 func waFetch(ctx context.Context, all bool, args []string) error {
 	fs := flag.NewFlagSet("whatsapp", flag.ContinueOnError)
-	chat := fs.String("chat", waChat, "the chat's name")
+	only := fs.String("only", "", "read one source: traders-edge or multi-asset-sd; both when empty")
+	since := fs.String("since", "", "all: the first day to read")
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	dir := fs.String("dir", filepath.Join(home, "INSIGHTS/traders-edge"), "where the days are kept")
+	dir := fs.String("dir", filepath.Join(home, "INSIGHTS"), "where each source has its directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	today := market.DateOf(time.Now())
-	day := today
+	span := waSpan{today, today}
 	switch {
 	case all && fs.NArg() > 0 || fs.NArg() > 1:
 		return errors.New("whatsapp all takes no date, whatsapp day at most one")
+	case !all && *since != "":
+		return errors.New("--since goes with whatsapp all")
+	case all:
+		span = waSpan{}
+		if *since != "" {
+			if span.from, err = market.ParseDate(*since); err != nil {
+				return err
+			}
+		}
 	case fs.NArg() == 1:
-		if day, err = market.ParseDate(fs.Arg(0)); err != nil {
+		day, err := market.ParseDate(fs.Arg(0))
+		if err != nil {
 			return err
 		}
+		span = waSpan{day, day}
+	}
+	var sources []waSource
+	for _, s := range waSources {
+		if *only == "" || *only == s.Dir {
+			sources = append(sources, s)
+		}
+	}
+	if len(sources) == 0 {
+		return fmt.Errorf("no WhatsApp source %q", *only)
 	}
 	profile, err := waProfile()
 	if err != nil {
@@ -383,11 +421,24 @@ func waFetch(ctx context.Context, all bool, args []string) error {
 		return err
 	}
 	defer p.close()
-	if err := waOpen(ctx, p, *chat); err != nil {
+	// One source's failure doesn't cost the other's posts.
+	var errs []error
+	for _, s := range sources {
+		fmt.Println(s.Chat)
+		if err := waReadChat(ctx, p, s, filepath.Join(*dir, s.Dir), span, today); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", s.Chat, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// waReadChat opens one source, scrolls up to the span's first day and saves its posts.
+func waReadChat(ctx context.Context, p *chromePage, src waSource, dir string, span waSpan, today market.Date) error {
+	if err := waOpen(ctx, p, src); err != nil {
 		return err
 	}
 
-	seen, pics := &waSeen{}, &waPics{dir: *dir, have: map[string]string{}, failed: map[string]bool{}}
+	seen, pics := &waSeen{}, &waPics{dir: dir, have: map[string]string{}, failed: map[string]bool{}}
 	if err := pics.load(); err != nil {
 		return err
 	}
@@ -413,7 +464,7 @@ func waFetch(ctx context.Context, all bool, args []string) error {
 		}
 		seen.add(rows)
 		for _, r := range rows {
-			if d, ok := waDate(r.Day, today); ok && !all && d != day {
+			if d, ok := waDate(r.Day, today); ok && !span.has(d) {
 				continue
 			}
 			for n := range r.Images {
@@ -436,7 +487,7 @@ func waFetch(ctx context.Context, all bool, args []string) error {
 			id := ""
 			for _, r := range slices.Backward(rows) {
 				d, ok := waDate(r.Day, today)
-				if seen.row[r.ID].Kind == "blank" && !stuck[r.ID] && (all || !ok || d == day) {
+				if seen.row[r.ID].Kind == "blank" && !stuck[r.ID] && (!ok || span.has(d)) {
 					id = r.ID
 					break
 				}
@@ -453,9 +504,9 @@ func waFetch(ctx context.Context, all bool, args []string) error {
 			}
 			stuck[id] = seen.row[id].Kind == "blank"
 		}
-		if !all && slices.ContainsFunc(rows, func(r waRow) bool {
+		if slices.ContainsFunc(rows, func(r waRow) bool {
 			d, ok := waDate(r.Day, today)
-			return ok && d.Before(day)
+			return ok && d.Before(span.from)
 		}) {
 			break
 		}
@@ -469,10 +520,10 @@ func waFetch(ctx context.Context, all bool, args []string) error {
 			idle++
 		}
 	}
-	return waSave(seen, pics, today, day, all)
+	return waSave(seen, pics, today, span)
 }
 
-func waOpen(ctx context.Context, p *chromePage, chat string) error {
+func waOpen(ctx context.Context, p *chromePage, src waSource) error {
 	// This returns once the new page is in place; the script has to come after it.
 	if err := p.call(ctx, "Page.navigate", map[string]any{"url": waURL}, nil); err != nil {
 		return err
@@ -492,21 +543,33 @@ func waOpen(ctx context.Context, p *chromePage, chat string) error {
 		return errors.New("WhatsApp Web didn't load its chats in 90 seconds")
 	}
 	var at *struct{ X, Y float64 }
-	if err := p.eval(ctx, "serene.find("+jsString(chat)+")", &at); err != nil {
+	if src.Channel {
+		if err := p.eval(ctx, "serene.channels()", &at); err != nil {
+			return err
+		}
+		if at == nil {
+			return errors.New("no Channels button: WhatsApp may have changed its page")
+		}
+		if err := p.click(ctx, at.X, at.Y); err != nil {
+			return err
+		}
+		at = nil
+	}
+	if err := p.eval(ctx, fmt.Sprintf("serene.find(%s,%t)", jsString(src.Chat), src.Channel), &at); err != nil {
 		return err
 	}
 	if at == nil {
-		return fmt.Errorf("no chat called %q in the WhatsApp list", chat)
+		return errors.New("it isn't in WhatsApp's list (a channel has to be followed)")
 	}
 	if err := p.click(ctx, at.X, at.Y); err != nil {
 		return err
 	}
 	var ok bool
-	if err := p.eval(ctx, "serene.opened("+jsString(chat)+")", &ok); err != nil {
+	if err := p.eval(ctx, "serene.opened("+jsString(src.Chat)+")", &ok); err != nil {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%q didn't open: WhatsApp may have changed its page", chat)
+		return errors.New("it didn't open: WhatsApp may have changed its page")
 	}
 	if err := p.eval(ctx, "serene.bottom()", &ok); err != nil {
 		return err
@@ -630,7 +693,7 @@ func waMerge(have, got []waPost) []waPost {
 	return out
 }
 
-func waSave(seen *waSeen, pics *waPics, today, day market.Date, all bool) error {
+func waSave(seen *waSeen, pics *waPics, today market.Date, span waSpan) error {
 	days := map[string][]waPost{}
 	undated, unread := 0, 0
 	for _, id := range seen.order {
@@ -639,7 +702,7 @@ func waSave(seen *waSeen, pics *waPics, today, day market.Date, all bool) error 
 			continue
 		}
 		if r.Kind == "blank" {
-			if d, ok := waDate(r.Day, today); all || ok && d == day {
+			if d, ok := waDate(r.Day, today); !ok || span.has(d) {
 				unread++
 			}
 			continue
@@ -650,7 +713,7 @@ func waSave(seen *waSeen, pics *waPics, today, day market.Date, all bool) error 
 			continue
 		}
 		d := market.DateOf(at)
-		if !all && d != day {
+		if !span.has(d) {
 			continue
 		}
 		p := waPost{ID: id, Time: at, From: from, Text: r.Text, Quote: r.Quote}
@@ -733,7 +796,7 @@ func waSave(seen *waSeen, pics *waPics, today, day market.Date, all bool) error 
 			}
 		}
 	}
-	if unread > 0 || all && undated > 0 {
+	if unread > 0 || span.from != span.to && undated > 0 {
 		return fmt.Errorf("saved, but %d messages weren't read and %d have no date: run it again", unread, undated)
 	}
 	return nil

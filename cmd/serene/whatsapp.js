@@ -42,9 +42,20 @@
     // 'list' when logged in, 'login' when it wants the QR code scanned.
     start: () => until(() => $('#pane-side') ? 'list' : $('canvas') ? 'login' : '', 90000),
 
-    // Where the chat is in the list, scrolling the list down to it.
-    async find(name) {
-      const pane = $('#pane-side');
+    // Where the button of the Channels tab is.
+    async channels() {
+      const b = await until(() => $$('button').find(e => /^channels\b/i.test(e.getAttribute('aria-label') || '')), 10000);
+      if (!b) return null;
+      const r = b.getBoundingClientRect();
+      return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+    },
+
+    // Where the chat is in the list, scrolling the list down to it. Only the
+    // channels already followed are looked through, not the suggested ones.
+    async find(name, channel) {
+      const q = channel ? '[data-testid=newsletter-tab-channel-list]' : '#pane-side';
+      const pane = await until(() => $(q), 10000);
+      if (!pane) return null;
       pane.scrollTop = 0;
       const seek = () => $$('span[title]', pane).filter(e => norm(e.title) === norm(name));
       await until(() => seek().length, 5000);

@@ -388,18 +388,25 @@ The strikes and prices are only in the photos, so `trades.json` is written by ha
 Claude Code). `trades` works out the P&L from its prices and compares it with the realised total on the
 channel's screen. `secrets/telegram.session` is a full login to the account: don't copy it.
 
-## Trader's Edge (WhatsApp)
+## Trader's Edge and Multi-Asset Trading with SD (WhatsApp)
 
-Saves the group's posts and photos; it sends nothing. It reads WhatsApp Web in a Chrome window of its
+One run saves the posts and photos of the group and of the channel; it sends nothing. It reads WhatsApp Web in a Chrome window of its
 own, by hand only, and breaks when WhatsApp changes that page. Opening the chat marks it as read.
 
 ```
 serene whatsapp login                 # once: scan the QR code, then close the window
-serene whatsapp day 2026-12-17        # whatsapp.json and wa-*.jpg -> ~/INSIGHTS/traders-edge/2026-12-17/
-serene whatsapp all                   # every day the page still shows
+serene whatsapp day 2026-12-17        # whatsapp.json and wa-*.jpg -> ~/INSIGHTS/{traders-edge,multi-asset-sd}/2026-12-17/
+serene whatsapp all --since 2026-12-01  # every day from then; without --since, all the page still shows
+serene whatsapp day --only multi-asset-sd
 ```
 
 `~/.local/share/serene/whatsapp-chrome` is a full login to the account: don't copy it.
+
+The channel's calls are written by hand from its charts into `~/INSIGHTS/multi-asset-sd/calls.json` (ask
+Claude Code). `serene paper sd` follows each one from the minute after its post and fills the Multi-Asset
+Trading with SD sheet: Trades has the positions he says he took, Watchlist the rest. `deploy/hearth/edge.sh`
+runs it after the Traders Edge trades. He posts no exits; the stop is the "Max stop" in his chart's table,
+unless he wrote one.
 
 ## Google Sheets
 

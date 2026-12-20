@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Put the Traders edge trades (default ~/INSIGHTS/traders-edge/trades.json) on hearth and run a pass,
 # through Systems Manager. No deploy needed: run it after adding a trade to the file. The posters' own
-# entries and exits go from here to the sheet's Their trades tab.
+# entries and exits go from here to the sheet's Their trades tab. Last, the calls of the channel
+# Multi-Asset Trading with SD (~/INSIGHTS/multi-asset-sd/calls.json) go to their own sheet.
 set -euo pipefail
 export AWS_PROFILE=${AWS_PROFILE:-iac} AWS_REGION=${AWS_REGION:-ap-south-1}
 file=${1:-$HOME/INSIGHTS/traders-edge/trades.json}
@@ -25,3 +26,4 @@ aws ssm get-command-invocation --command-id "$id" --instance-id "$instance" --qu
 file=$(realpath "$file")
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)" # for secrets/
 serene paper edge --posted --trades "$file"
+serene paper sd # the channel Multi-Asset Trading with SD, scored into its own sheet

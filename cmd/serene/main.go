@@ -123,8 +123,8 @@ const usage = `serene researches and trades Indian index options.
   serene telegram day         [--chat "We trade"] [DATE]   (save a day's posts and photos, default today, to ~/INSIGHTS/wetrade/<day>)
   serene telegram trades      [--sheet] [DATE]   (check that day's trades.json, read by hand from the photos, against the total on their screen; --sheet: write it to the We Trade sheet's Telegram tab)
   serene whatsapp login       (scan WhatsApp Web's QR code in a Chrome profile of its own)
-  serene whatsapp day         [--chat NAME] [DATE]   (save a day's posts and photos of The Trader's Edge group, default today, to ~/INSIGHTS/traders-edge/<day>)
-  serene whatsapp all         (the same for everything WhatsApp Web still shows)
+  serene whatsapp day         [--only traders-edge|multi-asset-sd] [DATE]   (save a day's posts and photos, default today, of The Trader's Edge group and the channel Multi-Asset Trading with SD, to ~/INSIGHTS/<source>/<day>)
+  serene whatsapp all         [--only SOURCE] [--since DATE]   (the same for everything WhatsApp Web still shows, or from DATE)
 
   serene google login         [--folder ID]   (sign this machine in to Google as you, for new sheets only: it reaches the folder you select and files serene made)
   serene google sheet NAME    [--folder ID]   (make a Google Sheet in that Drive folder, shared with the service account; prints its link, also when it is already there)
@@ -138,6 +138,7 @@ Not built yet:
   serene paper depth          [--sheet ID] [--until 2027-01-01] [--replay D] [--probe 30s] [--upstox-mode full_d30|full]   (long-running: NIFTY ATM CE/PE depth from Fyers TBT (50 levels) and Upstox, 09:14–15:31 on trading days, recorded to data/depth; OBI and OFI paper trades per feed, each written to the Google Sheet as it opens and closes; nothing to Slack)
   serene paper edge           [--trades data/edge/trades.json] [--slip 0.10]   (the WhatsApp "Traders edge" option trades on paper, replayed from Kite 1m bars: out as soon as the stock, or the MCX future, hits the stop, or on expiry day at 15:00, MCX 23:00; every trade and leg goes to the Traders Edge Google Sheet)
   serene paper edge --posted  [--trades FILE]   (only the posters' own entries, exits and reasons, to the sheet's Their trades tab)
+  serene paper sd             [--calls FILE] [--sheet ID]   (what came of each call of the WhatsApp channel Multi-Asset Trading with SD, from ~/INSIGHTS/multi-asset-sd/calls.json and Kite 1m bars, MCX from the Fyers store, to its Google Sheet; deploy/hearth/edge.sh runs it too)
   serene paper ironfly        [--slack] [--check] [--replay <day>/chain.csv]   (NIFTY ATM iron fly 09:22–15:00, 2 lots on paper: one book adjusts on a held opening-range break, one never does; one pass a minute, all to SLACK_IRONFLY_CHANNEL)
   serene live stbt            [--slack] [--check] [--only nifty|sensex] [--live] [--sheet ID]   (1DTE ATM straddles, STBT: NIFTY 13:00 W&T −5 / SENSEX 11:00 W&T −10, SL 40% trail 20/10, re-entry at cost; 1 lot each on paper, every straddle in a Google Sheet)
   serene live cloudmom        [--slack] [--check] [--names GOLDM,SILVERM] [--frames 1h,2h] [--live] [--sheet ID]   (CloudMomentum aggressive: 1h and 2h, long+short, 3/5 vote, swing break, 3×ATR stop; 1 lot each on paper, every trade in a Google Sheet)
@@ -334,6 +335,8 @@ func run(ctx context.Context, args []string) error {
 		return runDepth(ctx, rest)
 	case "paper edge":
 		return runEdge(ctx, rest)
+	case "paper sd":
+		return runSDCalls(ctx, rest)
 	case "paper ironfly":
 		return runIronFly(ctx, rest)
 	case "live stbt":

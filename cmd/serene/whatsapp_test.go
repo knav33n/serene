@@ -66,3 +66,20 @@ func TestWaMerge(t *testing.T) {
 		t.Errorf("%+v", out)
 	}
 }
+
+func TestWaSpan(t *testing.T) {
+	d, err := market.ParseDate("2026-12-17")
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, since, all := waSpan{d, d}, waSpan{from: d}, waSpan{}
+	for _, c := range []struct {
+		s    waSpan
+		add  int
+		want bool
+	}{{one, 0, true}, {one, -1, false}, {one, 1, false}, {since, 5, true}, {since, -1, false}, {all, -900, true}, {all, 0, true}} {
+		if got := c.s.has(d.AddDays(c.add)); got != c.want {
+			t.Errorf("%v has %+d days = %v", c.s, c.add, got)
+		}
+	}
+}
