@@ -261,8 +261,12 @@ func edgeContracts(ctx context.Context, kc *kite.Client, t *edgeTrade) error {
 		if err != nil {
 			return err
 		}
+		sym := t.Stock
+		if s, ok := edgeIndexSymbols[sym]; ok { // an index trades as an option name but quotes under its own symbol
+			sym = s
+		}
 		for _, i := range nse {
-			if i.Symbol == t.Stock {
+			if i.Symbol == sym {
 				spot = i.Token
 			}
 		}
@@ -426,3 +430,6 @@ func edgeText(t *edgeTrade) string {
 	}
 	return b.String()
 }
+
+// edgeIndexSymbols maps an index's option name to its NSE quote symbol on Kite.
+var edgeIndexSymbols = map[string]string{"NIFTY": "NIFTY 50", "BANKNIFTY": "NIFTY BANK", "FINNIFTY": "NIFTY FIN SERVICE", "MIDCPNIFTY": "NIFTY MID SELECT"}
