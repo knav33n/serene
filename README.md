@@ -57,6 +57,7 @@ Daily use:
 ./serene auth status           # shows each login, never the token
 ./serene auth logout upstox    # revokes the token at the broker and deletes it
 ./serene auth push zerodha     # sends a stored login to hearth again
+./serene auth pull             # copies hearth's logins here (or name brokers: auth pull fyers)
 ./serene auth --hearth=false   # logs in without pushing to hearth
 ```
 
@@ -100,6 +101,12 @@ TOTP is set up (the text under the QR code). Zerodha has no automatic login:
 Kite Connect's terms don't allow one, so it is still `serene auth` by hand.
 When a broker changes its login page the login fails, saying which step it got
 to and what the page said.
+
+`serene auth pull` brings those logins to this machine, so it needs none of its
+own: it reads hearth's stored tokens through Systems Manager, still sealed with
+hearth's key, and stores them here. It skips an expired login and keeps a login
+here that is as new or newer. It doesn't start the Fyers data sync, as a login on
+the page does.
 
 ### Market data on hearth: Fyers
 
@@ -433,10 +440,18 @@ The strikes and prices are only in the photos, so `trades.json` is written by ha
 Claude Code). `trades` works out the P&L from its prices and compares it with the realised total on the
 channel's screen. `secrets/telegram.session` is a full login to the account: don't copy it.
 
+## Daily pull of the followed channels
+
+`serene posts pull` saves the last NSE session's posts and photos of We trade, Trader's Edge and
+Multi-Asset Trading with SD, each once (`--force` pulls again). For the two on WhatsApp it reads from
+the trading day before, whose evening posts came after that day's pull. The local serene-posts-pull
+timer (`deploy/`, in `~/.config/systemd/user`) runs it at 15:45 IST on trading days, or when the machine
+is next on, opening a Chrome window for WhatsApp; failures go to `SLACK_ALERT_CHANNEL`.
+
 ## Trader's Edge and Multi-Asset Trading with SD (WhatsApp)
 
 One run saves the posts and photos of the group and of the channel; it sends nothing. It reads WhatsApp Web in a Chrome window of its
-own, by hand only, and breaks when WhatsApp changes that page. Opening the chat marks it as read.
+own and breaks when WhatsApp changes that page. Opening the chat marks it as read.
 
 ```
 serene whatsapp login                 # once: scan the QR code, then close the window

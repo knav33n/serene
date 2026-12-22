@@ -44,6 +44,7 @@ const usage = `serene researches and trades Indian index options.
   serene auth status               show each broker's login, never the token
   serene auth logout BROKER        revoke a token at the broker and delete it
   serene auth push [BROKER...]     hand stored logins to hearth again
+  serene auth pull [BROKER...]     copy hearth's logins to this machine
 
   serene manual [--addr 127.0.0.1:8767] [--slack] [--limit-wait 60s]   the manual trades page: REAL Nifty orders on Zerodha / Upstox
 
@@ -123,6 +124,7 @@ const usage = `serene researches and trades Indian index options.
   serene telegram day         [--chat "We trade"] [DATE]   (save a day's posts and photos, default today, to ~/INSIGHTS/wetrade/<day>)
   serene telegram trades      [--sheet] [DATE]   (check that day's trades.json, read by hand from the photos, against the total on their screen; --sheet: write it to the We Trade sheet's Telegram tab)
   serene whatsapp login       (scan WhatsApp Web's QR code in a Chrome profile of its own)
+  serene posts pull           [--force] [--slack]   (We trade, Traders Edge and Multi-Asset SD posts of the last NSE session, each once; the serene-posts-pull timer runs it at 15:45)
   serene whatsapp day         [--only traders-edge|multi-asset-sd] [DATE]   (save a day's posts and photos, default today, of The Trader's Edge group and the channel Multi-Asset Trading with SD, to ~/INSIGHTS/<source>/<day>)
   serene whatsapp all         [--only SOURCE] [--since DATE]   (the same for everything WhatsApp Web still shows, or from DATE)
 
@@ -206,6 +208,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if len(args) > 0 && args[0] == "manual" {
 		return runManual(ctx, args[1:])
+	}
+	if len(args) > 0 && args[0] == "posts" {
+		return runPosts(ctx, args[1:])
 	}
 	if len(args) > 0 && args[0] == "backup" {
 		return runBackup(ctx, args[1:])
@@ -1195,6 +1200,8 @@ func runAuth(ctx context.Context, args []string) error {
 		return authAuto(ctx, store, providers, names, *force, *show, *useSlack)
 	case "put": // on hearth, from serene auth's push
 		return authPut(ctx, store, names)
+	case "pull":
+		return authPull(ctx, store, names)
 	case "push":
 		if len(names) == 0 {
 			names = []string{"zerodha", "upstox", "breeze", "fyers"}

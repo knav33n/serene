@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
 	"serene/internal/auth"
+	"serene/internal/market"
 )
 
 // hearthEnv is hearth's .env, which holds the key hearth's token store is
@@ -178,6 +180,104 @@ func authPut(ctx context.Context, store auth.Store, args []string) error {
 		return err
 	}
 	fmt.Printf("%s: stored %s's login until %s\n", t.Broker, t.UserID, t.ExpiresAt.Format(time.RFC3339))
+	return nil
+}
+
+// hearthTokensSQL lists hearth's stored logins as authPut's five fields, tab
+// separated. The token column is the ciphertext as stored, sealed with hearth's
+// key, so Systems Manager's copy of the output holds no token in the clear.
+const hearthTokensSQL = `SELECT broker, user_id,
+	to_char(issued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+	to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+	translate(encode(token_ciphertext, 'base64'), E'\n', '')
+	FROM serene.broker_tokens ORDER BY broker`
+
+// authPull is `serene auth pull [BROKER...]`: it copies hearth's logins into
+// this machine's store.
+func authPull(ctx context.Context, store auth.Store, names []string) error {
+	for _, n := range names {
+		if !hearthBrokers[n] {
+			return fmt.Errorf("unknown broker %q", n)
+		}
+	}
+	key, err := envValue(hearthEnv, "SERENE_TOKEN_KEY")
+	if err != nil {
+		return err
+	}
+	script := "cd /tmp && sudo -u serene psql -X -d serene -v ON_ERROR_STOP=1 -At -F \"$(printf '\\t')\" -c " + shellQuote(hearthTokensSQL)
+	out, err := hearthRun(ctx, "serene auth pull", script, 60*time.Second)
+	if err != nil {
+		return err
+	}
+	return storePulled(ctx, store, out, key, names, time.Now())
+}
+
+// storePulled stores the logins in hearthTokensSQL's output, only those named
+// if any are. It passes over an expired login, and one no newer than the valid
+// login already here.
+func storePulled(ctx context.Context, store auth.Store, out, hearthKey string, names []string, now time.Time) error {
+	sealer, err := auth.NewSealer(hearthKey)
+	if err != nil {
+		return fmt.Errorf("hearth's SERENE_TOKEN_KEY: %w", err)
+	}
+	var errs []error
+	seen := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) != 5 {
+			return errors.New("hearth's list of logins isn't in the form expected")
+		}
+		if len(names) > 0 && !slices.Contains(names, f[0]) {
+			continue
+		}
+		seen[f[0]] = true
+		if err := storeOnePulled(ctx, store, sealer, f, now); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", f[0], err))
+		}
+	}
+	for _, n := range names {
+		if !seen[n] {
+			errs = append(errs, fmt.Errorf("%s: hearth has no login", n))
+		}
+	}
+	if len(seen) == 0 && len(names) == 0 {
+		errs = append(errs, errors.New("hearth has no logins"))
+	}
+	return errors.Join(errs...)
+}
+
+func storeOnePulled(ctx context.Context, store auth.Store, sealer *auth.Sealer, f []string, now time.Time) error {
+	t := auth.Token{Broker: f[0], UserID: f[1]}
+	var err error
+	if t.IssuedAt, err = time.Parse(time.RFC3339, f[2]); err != nil {
+		return err
+	}
+	if t.ExpiresAt, err = time.Parse(time.RFC3339, f[3]); err != nil {
+		return err
+	}
+	if !t.Valid(now) {
+		return fmt.Errorf("hearth's login expired %s", t.ExpiresAt.In(market.IST).Format("Mon 2 Jan 15:04 IST"))
+	}
+	// An unreadable login here is no reason to keep it: the pull replaces it.
+	// Issue times travel in whole seconds.
+	if have, err := store.Get(ctx, t.Broker); err == nil && have.Valid(now) && !t.IssuedAt.After(have.IssuedAt.Truncate(time.Second)) {
+		fmt.Printf("%s: the login here is as new as hearth's, kept\n", t.Broker)
+		return nil
+	}
+	sealed, err := base64.StdEncoding.DecodeString(f[4])
+	if err != nil {
+		return errors.New("the sealed token isn't base64")
+	}
+	if t.AccessToken, err = sealer.Open(t.Broker, sealed); err != nil {
+		return fmt.Errorf("opening it with the key in %s: %w", hearthEnv, err)
+	}
+	if err := store.Put(ctx, t); err != nil {
+		return err
+	}
+	fmt.Printf("%s: pulled %s's login, good until %s\n", t.Broker, t.UserID, t.ExpiresAt.In(market.IST).Format("Mon 2 Jan 15:04 IST"))
 	return nil
 }
 

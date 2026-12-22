@@ -1,0 +1,12 @@
+[Unit]
+Description=serene posts pull: We trade, Traders Edge and Multi-Asset Trading with SD posts and photos into ~/INSIGHTS
+Wants=network-online.target
+# WhatsApp Web is read in a Chrome window, so it needs the desktop.
+After=network-online.target graphical-session.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Workspace/serene
+# One at a time: a Telegram login is used by one run at once.
+ExecStart=/usr/bin/flock %t/serene-telegram.lock %h/.local/bin/serene posts pull --slack
+TimeoutStartSec=30min

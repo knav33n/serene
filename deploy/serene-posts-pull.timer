@@ -1,0 +1,11 @@
+[Unit]
+Description=serene posts pull, 15:45 IST on NSE trading days
+
+[Timer]
+# The command skips holidays. A run caught up later pulls the last session.
+OnCalendar=Mon..Fri 15:45 Asia/Kolkata
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

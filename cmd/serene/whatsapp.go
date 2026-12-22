@@ -25,7 +25,7 @@ import (
 // scanned the QR code. It opens each chat, scrolls up and saves what the page
 // shows; it sends nothing. Opening the chat does mark it as read. The profile
 // is a full login to the account: it stays on this machine, outside the repo
-// and the backups. Run by hand, not on a timer (the user's choice).
+// and the backups. Run by hand, or by serene posts pull after each session.
 
 const (
 	waURL  = "https://web.whatsapp.com/"
@@ -297,7 +297,13 @@ func waReadChat(ctx context.Context, p *chrome.Page, src waSource, dir string, s
 		return rows, nil
 	}
 	stuck := map[string]bool{}
-	for idle := 0; idle < 2; {
+	// Only a message from an earlier day shows that the first day is whole. While
+	// WhatsApp is syncing the older ones come late, so wait longer for one.
+	reached, tries := span.from == market.Date{}, 2
+	if !reached {
+		tries = 5
+	}
+	for idle := 0; idle < tries; {
 		rows, err := read()
 		if err != nil {
 			return err
@@ -329,6 +335,7 @@ func waReadChat(ctx context.Context, p *chrome.Page, src waSource, dir string, s
 			d, ok := waDate(r.Day, today)
 			return ok && d.Before(span.from)
 		}) {
+			reached = true
 			break
 		}
 		var more bool
@@ -341,7 +348,11 @@ func waReadChat(ctx context.Context, p *chrome.Page, src waSource, dir string, s
 			idle++
 		}
 	}
-	return waSave(seen, pics, today, span)
+	err := waSave(seen, pics, today, span)
+	if !reached {
+		err = errors.Join(err, fmt.Errorf("nothing from before %s came, so its first posts may be missing: run it again", span.from))
+	}
+	return err
 }
 
 func waOpen(ctx context.Context, p *chrome.Page, src waSource) error {
@@ -365,29 +376,42 @@ func waOpen(ctx context.Context, p *chrome.Page, src waSource) error {
 	}
 	var at *struct{ X, Y float64 }
 	if src.Channel {
-		if err := p.Eval(ctx, "serene.channels()", &at); err != nil {
+		// A click while the page is still loading is lost: click until the tab is open.
+		open := false
+		for try := 0; try < 6 && !open; try++ {
+			if err := p.Eval(ctx, "serene.channels()", &at); err != nil {
+				return err
+			}
+			if at == nil {
+				return errors.New("no Channels button: WhatsApp may have changed its page")
+			}
+			if err := p.Click(ctx, at.X, at.Y); err != nil {
+				return err
+			}
+			if err := p.Eval(ctx, "serene.channelsOpen()", &open); err != nil {
+				return err
+			}
+			at = nil
+		}
+		if !open {
+			return errors.New("the Channels tab didn't open: run it again")
+		}
+	}
+	var ok bool
+	for try := 0; try < 6 && !ok; try++ { // as above, a click can be lost
+		if err := p.Eval(ctx, fmt.Sprintf("serene.find(%s,%t)", jsString(src.Chat), src.Channel), &at); err != nil {
 			return err
 		}
 		if at == nil {
-			return errors.New("no Channels button: WhatsApp may have changed its page")
+			return errors.New("it didn't show in WhatsApp's list: it may still be syncing, so run it again (a channel has to be followed)")
 		}
 		if err := p.Click(ctx, at.X, at.Y); err != nil {
 			return err
 		}
+		if err := p.Eval(ctx, "serene.opened("+jsString(src.Chat)+")", &ok); err != nil {
+			return err
+		}
 		at = nil
-	}
-	if err := p.Eval(ctx, fmt.Sprintf("serene.find(%s,%t)", jsString(src.Chat), src.Channel), &at); err != nil {
-		return err
-	}
-	if at == nil {
-		return errors.New("it isn't in WhatsApp's list (a channel has to be followed)")
-	}
-	if err := p.Click(ctx, at.X, at.Y); err != nil {
-		return err
-	}
-	var ok bool
-	if err := p.Eval(ctx, "serene.opened("+jsString(src.Chat)+")", &ok); err != nil {
-		return err
 	}
 	if !ok {
 		return errors.New("it didn't open: WhatsApp may have changed its page")

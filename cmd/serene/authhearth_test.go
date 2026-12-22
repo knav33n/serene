@@ -61,3 +61,51 @@ func TestEnvValue(t *testing.T) {
 		t.Error("missing name found")
 	}
 }
+
+func TestPulledLogins(t *testing.T) {
+	ctx := context.Background()
+	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("h", 32)))
+	now := time.Now().Truncate(time.Second)
+	row := func(broker, token string, issued, expires time.Time) string {
+		args, err := putArgs(auth.Token{Broker: broker, UserID: "U1", AccessToken: auth.Secret(token), IssuedAt: issued, ExpiresAt: expires}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(args, "\t") + "\n"
+	}
+	fresh := row("fyers", "NEW", now.Add(-time.Hour), now.Add(time.Hour))
+
+	s := &oneStore{}
+	if err := storePulled(ctx, s, fresh, key, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if s.t.AccessToken.Reveal() != "NEW" || s.t.Broker != "fyers" || !s.t.ExpiresAt.Equal(now.Add(time.Hour)) {
+		t.Errorf("stored %+v", s.t)
+	}
+
+	// A newer valid login here stays; an expired one is replaced
+	s.t = auth.Token{Broker: "fyers", AccessToken: "MINE", IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour)}
+	if err := storePulled(ctx, s, fresh, key, nil, now); err != nil || s.t.AccessToken.Reveal() != "MINE" {
+		t.Errorf("a newer login was replaced: %v", err)
+	}
+	s.t.ExpiresAt = now.Add(-time.Second)
+	if err := storePulled(ctx, s, fresh, key, nil, now); err != nil || s.t.AccessToken.Reveal() != "NEW" {
+		t.Errorf("an expired login was kept: %v", err)
+	}
+
+	// Expired on hearth, not on hearth, or sealed with another key: an error, nothing stored
+	s = &oneStore{}
+	if err := storePulled(ctx, s, row("fyers", "OLD", now.Add(-2*time.Hour), now.Add(-time.Hour)), key, nil, now); err == nil {
+		t.Error("an expired login was pulled")
+	}
+	if err := storePulled(ctx, s, fresh, key, []string{"upstox"}, now); err == nil {
+		t.Error("a missing broker passed")
+	}
+	other := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("o", 32)))
+	if err := storePulled(ctx, s, fresh, other, nil, now); err == nil {
+		t.Error("opened with another key")
+	}
+	if s.t.Broker != "" {
+		t.Errorf("stored %+v", s.t)
+	}
+}

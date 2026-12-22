@@ -50,33 +50,41 @@
       return {x: r.x + r.width / 2, y: r.y + r.height / 2};
     },
 
+    channelsOpen: () => until(() => !!$('[data-testid=newsletter-tab-channel-list]'), 8000),
+
     // Where the chat is in the list, scrolling the list down to it. Only the
     // channels already followed are looked through, not the suggested ones.
     async find(name, channel) {
       const q = channel ? '[data-testid=newsletter-tab-channel-list]' : '#pane-side';
-      const pane = await until(() => $(q), 10000);
-      if (!pane) return null;
-      pane.scrollTop = 0;
-      const seek = () => $$('span[title]', pane).filter(e => norm(e.title) === norm(name));
+      if (!await until(() => $(q), 30000)) return null;
+      // WhatsApp replaces the list as it loads, so it is looked up afresh each time.
+      const seek = () => $$(q + ' span[title]').filter(e => norm(e.title) === norm(name));
+      const top = () => { const p = $(q); if (p) p.scrollTop = 0; };
+      top();
       await until(() => seek().length, 5000);
-      for (;;) {
+      // While WhatsApp is still syncing the list fills in late: look again for a minute.
+      for (const t = Date.now(); ;) {
         const hit = seek()[0];
         if (hit) {
           hit.scrollIntoView({block: 'center'});
           await sleep(300);
-          const r = hit.getBoundingClientRect();
+          const r = (seek()[0] || hit).getBoundingClientRect();
           return {x: r.x + Math.min(r.width / 2, 60), y: r.y + r.height / 2};
         }
-        const was = pane.scrollTop;
-        pane.scrollTop += pane.clientHeight * 0.8;
+        const pane = $(q), was = pane ? pane.scrollTop : 0;
+        if (pane) pane.scrollTop += pane.clientHeight * 0.8;
         await sleep(300);
-        if (pane.scrollTop === was) return null;
+        if (!pane || pane.scrollTop === was) {
+          if (Date.now() - t > 60000) return null;
+          top();
+          await sleep(1000);
+        }
       }
     },
 
     async opened(name) {
       const title = () => $('#main [data-testid=conversation-info-header-chat-title]');
-      return !!await until(() => title() && norm(text(title())) === norm(name) && list() && scroller(), 30000);
+      return !!await until(() => title() && norm(text(title())) === norm(name) && list() && scroller(), 15000);
     },
 
     // To the newest message: a chat can open at the first unread one.
