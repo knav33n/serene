@@ -148,7 +148,7 @@ func runLevelsWatch(ctx context.Context, args []string) error {
 }
 
 // startWatcher loads history, builds the zones and seeds the alert state.
-func startWatcher(ctx context.Context, kc *kite.Client, c levels.Config, dir, dataDir, symbols string, d market.Date,
+func startWatcher(ctx context.Context, kc marketData, c levels.Config, dir, dataDir, symbols string, d market.Date,
 	now time.Time, client *slack.Client, channel string, replay bool) (*levelsWatcher, error) {
 	syms, err := levelsUniverse(ctx, kc, symbolSet(symbols))
 	if err != nil {
@@ -215,7 +215,7 @@ func (w *levelsWatcher) saveZones(now time.Time, zf zonesFile) error {
 }
 
 func watchLevelsDay(ctx context.Context, c levels.Config, dir, dataDir, symbols string, d market.Date, client *slack.Client, channel string) error {
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -235,7 +235,7 @@ func watchLevelsDay(ctx context.Context, c levels.Config, dir, dataDir, symbols 
 		if !time.Now().Before(end) {
 			return nil
 		}
-		t, err := kite.DialTicker(ctx, kite.TickerURL, kc.APIKey, kc.Token)
+		t, err := kc.Ticker(ctx)
 		if err == nil {
 			err = t.Subscribe(ctx, tokens)
 		}
@@ -479,7 +479,7 @@ func (w *levelsWatcher) rebuild(now time.Time) {
 // replayLevels runs a past day through the watcher from Kite's minute
 // candles: each minute as open, the nearer extreme, the other, then close.
 func replayLevels(ctx context.Context, c levels.Config, dir, dataDir, symbols string, d market.Date, client *slack.Client, channel string) error {
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}

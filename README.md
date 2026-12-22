@@ -78,6 +78,50 @@ Systems Manager keeps in its history, never carries the token in the clear.
 hearth runs `serene auth put` with it, which stores it. A push that fails leaves the local login in place and says to
 retry with **Send again** on the page, or `serene auth push`. Breeze and Fyers stay on this machine.
 
+### Morning logins on hearth
+
+`serene auth auto` logs in by itself to every broker whose login is in `.env`,
+and skips one whose stored login lasts the trading day (`--force` logs in
+anyway, `--show` shows Chrome's window instead of running it headless,
+`--slack` posts failures to `SLACK_ALERT_CHANNEL`). On hearth the
+serene-autologin timer runs it weekdays at 07:45 IST and again at 08:30, the
+retry; a login isn't tried twice in one run, so a wrong password can't lock
+the account.
+
+- Fyers: `FYERS_CLIENT_ID`, `FYERS_PIN`, `FYERS_TOTP_KEY`, through Fyers's
+  TOTP login API, no browser (with `FYERS_SECRET` and `FYERS_REDIRECT_URI`).
+- Upstox: `UPSTOX_MOBILE`, `UPSTOX_PIN`, `UPSTOX_TOTP_KEY`, typed into Upstox's
+  login page in a headless Chromium (with the Upstox API keys and redirect URI).
+- ICICI: `BREEZE_USER_ID`, `BREEZE_PASSWORD`, `BREEZE_TOTP_KEY`, typed into the
+  Breeze login page the same way.
+
+A `*_TOTP_KEY` is the base32 secret the broker shows when its authenticator
+TOTP is set up (the text under the QR code). Zerodha has no automatic login:
+Kite Connect's terms don't allow one, so it is still `serene auth` by hand.
+When a broker changes its login page the login fails, saying which step it got
+to and what the page said.
+
+### Market data on hearth: Fyers
+
+Since 2026-12-22 hearth's jobs (stbt, cloudmom, ironfly, legsell, oflow, edge,
+SD calls, scans, levels, market roc, the tick recorder, the depth test and the
+manual desk's contract list) read their market data from Fyers, not Kite, so
+no job needs the daily Zerodha login. `fyers.Feed` answers Kite's calls in
+Kite's shapes: instrument lists from Fyers' symbol masters (Kite and Fyers name
+NFO, BFO and MCX contracts alike; indices by NSE's names, "NIFTY 50"), candles
+from Fyers' history, and quotes and ticks from Fyers' data socket
+(`internal/fyers/datasocket.go`, ported from the fyers_apiv3 SDK). An
+instrument token is a Fyers fyToken. Each job paces itself to 5 requests a
+second and 200 a minute, under the account's cap with several running at once.
+
+Orders still go to Zerodha: the stbt and cloudmom `--live` switches, the MCX
+futures buttons and the manual desk's Zerodha broker log in to Kite only then.
+`serene etf` and `serene mcx fetch` (run here by hand) still read Kite.
+
+`serene feed kitemap`, run once on hearth at the switch with that day's Zerodha
+login, saves every Kite token's symbol in `data/kite-tokens.json`, so a
+position opened on a Kite token is still priced from Fyers.
+
 Code gets a token with `auth.Load(ctx, store, "upstox")`. Trading should also
 check `Token.ValidThrough` so a token can't expire during the session.
 
@@ -130,8 +174,9 @@ wrong tries lock the login for a minute, doubling up to 16. To set it up:
 2. Put both, with `FYERS_APP_ID`, `BREEZE_API_KEY` and `BREEZE_API_SECRET`, in
    `deploy/hearth/server.env`, then run `deploy/hearth/env.sh` and
    `deploy/hearth/deploy.sh`.
-3. Each morning `serene auth` pushes the Zerodha, Upstox, Fyers and Breeze
-   logins to hearth (`serene auth push` again if one was missed).
+3. Each morning `serene auth` pushes the Zerodha login to hearth (`serene
+   auth push` again if one was missed); Upstox, Fyers and Breeze log in on
+   hearth by themselves (Morning logins, above).
 
 Changing the password, or SERENE_TOKEN_KEY, ends every session.
 

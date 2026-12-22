@@ -32,6 +32,7 @@ import (
 type clients struct {
 	mu   sync.Mutex
 	kite *kite.Client
+	feed *fyers.Feed // market data
 	ups  *upstox.Client
 	fy   *fyers.Trader
 	bz   *breeze.Client
@@ -52,6 +53,21 @@ func (c *clients) zerodha(ctx context.Context) (*kite.Client, error) {
 	}
 	c.kite, c.at["zerodha"] = k, time.Now()
 	return k, nil
+}
+
+// data is the market data (Fyers), as stratPageData takes it.
+func (c *clients) data(ctx context.Context) (marketData, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.feed != nil && time.Since(c.at["feed"]) < clientTTL {
+		return c.feed, nil
+	}
+	f, err := dataClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.feed, c.at["feed"] = f, time.Now()
+	return f, nil
 }
 
 func (c *clients) upstox(ctx context.Context) (*upstox.Client, error) {
@@ -144,8 +160,10 @@ func (cs *contracts) get(ctx context.Context, cl *clients) ([]manual.Contract, e
 	if err != nil {
 		return nil, fmt.Errorf("upstox contracts: %w", err)
 	}
+	// Kite names NFO contracts as Fyers does, so Zerodha's symbols come from
+	// Fyers' list and need no Zerodha login.
 	var kites []kite.Instrument
-	if kc, err := cl.zerodha(ctx); err != nil {
+	if kc, err := cl.data(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "manual: no Kite symbols:", err)
 	} else if kites, err = kc.Instruments(ctx, "NFO"); err != nil {
 		fmt.Fprintln(os.Stderr, "manual: no Kite symbols:", err)
@@ -277,7 +295,7 @@ func runManual(ctx context.Context, args []string) error {
 	}
 	srv := &manual.Server{Addr: *addr, Public: *public, Gate: gate, Desk: desk, UI: web.Dist(), Log: logf,
 		Strategy: func(ctx context.Context, name string) (any, error) {
-			return stratPageData(ctx, cl.zerodha, name, *liveDir, *reportsDir)
+			return stratPageData(ctx, cl.data, name, *liveDir, *reportsDir)
 		}}
 	if slackActions != nil {
 		srv.Slack = slackActions

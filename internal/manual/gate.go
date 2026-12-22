@@ -4,12 +4,10 @@ import (
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
-	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"serene/internal/auth"
 	"serene/internal/market"
 )
 
@@ -86,14 +85,7 @@ func NewTOTPSecret() string {
 }
 
 // ParseTOTPSecret reads a base32 secret, spaces and case ignored.
-func ParseTOTPSecret(s string) ([]byte, error) {
-	s = strings.ToUpper(strings.ReplaceAll(strings.TrimRight(s, "="), " ", ""))
-	k, err := b32.DecodeString(s)
-	if err != nil || len(k) < 10 {
-		return nil, errors.New("the TOTP secret isn't base32 of 10 bytes or more")
-	}
-	return k, nil
-}
+func ParseTOTPSecret(s string) ([]byte, error) { return auth.ParseTOTPSecret(s) }
 
 // TOTPURI is the otpauth:// link an authenticator app adds the secret from.
 func TOTPURI(secret, account string) string {
@@ -102,16 +94,7 @@ func TOTPURI(secret, account string) string {
 }
 
 // TOTPCode is RFC 6238's 6-digit code for a 30-second step.
-func TOTPCode(secret []byte, step int64) string {
-	var msg [8]byte
-	binary.BigEndian.PutUint64(msg[:], uint64(step))
-	m := hmac.New(sha1.New, secret)
-	m.Write(msg[:])
-	sum := m.Sum(nil)
-	off := sum[len(sum)-1] & 0x0f
-	n := binary.BigEndian.Uint32(sum[off:off+4]) & 0x7fffffff
-	return fmt.Sprintf("%06d", n%1_000_000)
-}
+func TOTPCode(secret []byte, step int64) string { return auth.TOTPCode(secret, step) }
 
 func (g *Gate) now() time.Time {
 	if g.Now != nil {

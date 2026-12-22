@@ -32,6 +32,9 @@ for timer in apt-daily apt-daily-upgrade; do
   rm -f /etc/systemd/system/$timer.timer.d/calm.conf
 done
 
+# serene auth auto fills Upstox's and ICICI's login pages in a headless Chromium.
+snap list chromium > /dev/null 2>&1 || snap install chromium
+
 shopt -s nullglob
 # Units dropped from the release are stopped and removed.
 for path in /etc/systemd/system/serene-*.service /etc/systemd/system/serene-*.timer; do

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"serene/internal/kite"
 	"serene/internal/live"
 )
 
@@ -13,7 +12,7 @@ import (
 // and 1m bars from historical candles, each cached within a run so a pass
 // that looks at an order several times asks Kite once.
 type kitePaperPrices struct {
-	kc     *kite.Client
+	kc     marketData
 	exch   string
 	tokens map[string]int64 // symbol → instrument token
 
@@ -24,7 +23,7 @@ type kitePaperPrices struct {
 	barFrom map[string]time.Time
 }
 
-func newKitePaperPrices(kc *kite.Client, exch string, tokens map[string]int64) *kitePaperPrices {
+func newKitePaperPrices(kc marketData, exch string, tokens map[string]int64) *kitePaperPrices {
 	return &kitePaperPrices{kc: kc, exch: exch, tokens: tokens, ltp: map[string]float64{}, ltpAt: map[string]time.Time{},
 		bars: map[string][]live.PaperBar{}, barsTo: map[string]time.Time{}, barFrom: map[string]time.Time{}}
 }

@@ -87,7 +87,7 @@ type stratPage struct {
 
 var stratPageNames = []string{"stbt", "cloudmom"}
 
-func stratPageData(ctx context.Context, kc func(context.Context) (*kite.Client, error), name, liveDir, reportsDir string) (*stratPage, error) {
+func stratPageData(ctx context.Context, kc func(context.Context) (marketData, error), name, liveDir, reportsDir string) (*stratPage, error) {
 	now := time.Now().In(market.IST)
 	p := &stratPage{Name: name, At: now.Format("2006-01-02 15:04:05")}
 	quotes := map[string]float64{} // EXCH:SYMBOL → LTP
@@ -119,7 +119,7 @@ func stratPageData(ctx context.Context, kc func(context.Context) (*kite.Client, 
 			}
 		}
 		if err != nil {
-			p.Errors = append(p.Errors, "Kite prices: "+err.Error())
+			p.Errors = append(p.Errors, "prices: "+err.Error())
 		}
 	}
 	for i := range p.Open {

@@ -102,7 +102,7 @@ func scanStocks(ctx context.Context, mode, dir string, minCr, peak float64, top 
 	if err != nil {
 		return "", nil, err
 	}
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return "", nil, err
 	}

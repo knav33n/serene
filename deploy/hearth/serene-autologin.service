@@ -1,0 +1,12 @@
+[Unit]
+Description=serene auth auto: the morning Upstox, ICICI and Fyers logins (TOTP, headless Chromium), failures to Slack
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene auth auto --slack
+TimeoutStartSec=10min

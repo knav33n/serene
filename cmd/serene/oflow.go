@@ -150,7 +150,7 @@ func oflowPass(ctx context.Context, cfg paper.OFlowConfig, st *oflowState, path 
 	if !ranking && !working {
 		return errors.Join(errs...)
 	}
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -231,7 +231,7 @@ type oflowStock struct {
 
 // oflowUniverse is every stock with NFO futures and an NSE equity of the same
 // name; indices have none and drop out.
-func oflowUniverse(ctx context.Context, kc *kite.Client) ([]*oflowStock, error) {
+func oflowUniverse(ctx context.Context, kc marketData) ([]*oflowStock, error) {
 	nfo, err := kc.Instruments(ctx, "NFO")
 	if err != nil {
 		return nil, fmt.Errorf("kite NFO instruments: %w", err)
@@ -268,7 +268,7 @@ func oflowUniverse(ctx context.Context, kc *kite.Client) ([]*oflowStock, error) 
 // oflowInputs builds each stock's flow inputs as of the minute at (its bar
 // not yet in). live takes price, VWAP, volume and the book from Kite's quotes
 // now; otherwise, for a past minute, from the bars alone, with no book.
-func oflowInputs(ctx context.Context, kc *kite.Client, stocks []*oflowStock, at time.Time, live bool) ([]oflow.Stock, int, error) {
+func oflowInputs(ctx context.Context, kc marketData, stocks []*oflowStock, at time.Time, live bool) ([]oflow.Stock, int, error) {
 	day := market.DateOf(at)
 	open := day.At(9, 15)
 	var qs map[string]kite.Quote
@@ -351,7 +351,7 @@ func threeMinute(bars []oflow.Bar) []oflow.Bar {
 }
 
 // oflowRankDay ranks the stocks as of at and picks the day's spreads.
-func oflowRankDay(ctx context.Context, kc *kite.Client, cfg paper.OFlowConfig, today market.Date, at time.Time, live bool) (*oflowDay, error) {
+func oflowRankDay(ctx context.Context, kc marketData, cfg paper.OFlowConfig, today market.Date, at time.Time, live bool) (*oflowDay, error) {
 	stocks, err := oflowUniverse(ctx, kc)
 	if err != nil {
 		return nil, err
@@ -453,7 +453,7 @@ func nanZero(v float64) float64 {
 }
 
 func oflowCheck(ctx context.Context, cfg paper.OFlowConfig, st *oflowState, atFlag string, top int) error {
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}

@@ -102,7 +102,7 @@ func marketROC(ctx context.Context, d market.Date, storeDir string) ([]regime.RO
 			return bars, nil
 		}
 	} else {
-		kc, err := kiteClient(ctx)
+		kc, err := dataClient(ctx)
 		if err != nil {
 			return nil, err
 		}

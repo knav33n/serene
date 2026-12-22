@@ -123,13 +123,13 @@ func runEdge(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	var kc *kite.Client
+	var kc marketData
 	var errs []error
 	for i := range trades {
 		t := &trades[i]
 		if t.ClosedAt == "" {
 			if kc == nil {
-				if kc, err = kiteClient(ctx); err != nil {
+				if kc, err = dataClient(ctx); err != nil {
 					return err
 				}
 			}
@@ -208,7 +208,7 @@ func edgeMerge(trades, state []edgeTrade) (map[string]edgeTrade, error) {
 	return old, nil
 }
 
-func edgePass(ctx context.Context, kc *kite.Client, t *edgeTrade, slip float64, costs *cost.Schedule) error {
+func edgePass(ctx context.Context, kc marketData, t *edgeTrade, slip float64, costs *cost.Schedule) error {
 	entry, err := time.ParseInLocation(edgeTime, t.Entry, market.IST)
 	if err != nil {
 		return err
@@ -239,7 +239,7 @@ func edgePass(ctx context.Context, kc *kite.Client, t *edgeTrade, slip float64, 
 	return edgeReplay(t, entry, spot, legs, slip, costs)
 }
 
-func edgeContracts(ctx context.Context, kc *kite.Client, t *edgeTrade) error {
+func edgeContracts(ctx context.Context, kc marketData, t *edgeTrade) error {
 	var spot int64
 	exch := "NFO"
 	if t.Exchange == market.MCX {

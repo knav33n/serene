@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"serene/internal/kite"
 )
 
 func TestStratPageReports(t *testing.T) {
@@ -20,7 +18,7 @@ func TestStratPageReports(t *testing.T) {
 	}
 	write("live_cloudmom.csv", "strategy,contract,side,entry_time,entry,exit_time,exit,lots,reason,gross,charges,net\n"+
 		"cloudmom_goldm,GOLDM27JANFUT,long,2026-11-30 10:00:00,130000.00,2026-12-01 11:00:00,130500.00,1,stop,5000.00,60.00,4940.00\n")
-	noKite := func(context.Context) (*kite.Client, error) { return nil, errors.New("no kite in tests") }
+	noKite := func(context.Context) (marketData, error) { return nil, errors.New("no market data in tests") }
 	p, err := stratPageData(context.Background(), noKite, "cloudmom", dir, dir)
 	if err != nil || len(p.Trades) != 1 || p.Trades[0].Day != "2026-12-01" || p.Summary.Net != 4940 {
 		t.Fatalf("cloudmom %v %+v", err, p)
@@ -47,7 +45,7 @@ func TestStratPageSTBTOpenStraddleLegs(t *testing.T) {
 		t.Fatal(err)
 	}
 	stratCostsFile = "../../configs/costs.yaml"
-	noKite := func(context.Context) (*kite.Client, error) { return nil, errors.New("no kite in tests") }
+	noKite := func(context.Context) (marketData, error) { return nil, errors.New("no market data in tests") }
 	p, err := stratPageData(context.Background(), noKite, "stbt", dir, dir)
 	if err != nil {
 		t.Fatal(err)

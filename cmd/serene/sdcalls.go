@@ -188,7 +188,7 @@ func runSDCalls(ctx context.Context, args []string) error {
 			first = at
 		}
 	}
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -273,7 +273,7 @@ func sdBetween(bars []kite.Candle, from, to time.Time) float64 {
 }
 
 type sdPrices struct {
-	kc     *kite.Client
+	kc     marketData
 	store  *data.Store
 	now    time.Time
 	tokens map[string]int64

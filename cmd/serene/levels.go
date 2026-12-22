@@ -90,7 +90,7 @@ func nextSession(now time.Time) market.Date {
 
 // levelsUniverse is the scan indices and the NSE shares with an NFO future,
 // optionally only the named ones.
-func levelsUniverse(ctx context.Context, kc *kite.Client, only map[string]bool) ([]*levelSym, error) {
+func levelsUniverse(ctx context.Context, kc marketData, only map[string]bool) ([]*levelSym, error) {
 	nse, err := kc.Instruments(ctx, "NSE")
 	if err != nil {
 		return nil, err
@@ -169,7 +169,7 @@ func minTime(a, b time.Time) time.Time {
 // store doesn't have yet are built from the 15m bars. A share's intraday
 // bars are scaled to the store's adjusted close where they differ by over
 // 5%, a split or bonus Kite hasn't adjusted.
-func loadLevelHistory(ctx context.Context, kc *kite.Client, dataDir string, syms []*levelSym, forDay market.Date, now time.Time) error {
+func loadLevelHistory(ctx context.Context, kc marketData, dataDir string, syms []*levelSym, forDay market.Date, now time.Time) error {
 	store, err := data.Open(dataDir)
 	if err != nil {
 		return err
@@ -359,7 +359,7 @@ func levelsBuild(ctx context.Context, cfgPath, dir, dataDir, forFlag, symbols st
 			now = t
 		}
 	}
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -707,7 +707,7 @@ func runLevelsShow(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		kc, err := kiteClient(ctx)
+		kc, err := dataClient(ctx)
 		if err != nil {
 			return err
 		}

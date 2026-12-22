@@ -195,6 +195,16 @@ func (c *Client) ContractHistory(ctx context.Context, symbol string, res Resolut
 	return c.history(ctx, symbol, res, from, to, true, "0")
 }
 
+// Bars is History with both flags chosen: oi adds open interest, cont
+// stitches a listed future's earlier contracts.
+func (c *Client) Bars(ctx context.Context, symbol string, res Resolution, from, to market.Date, oi, cont bool) ([]Candle, error) {
+	flag := "0"
+	if cont {
+		flag = "1"
+	}
+	return c.history(ctx, symbol, res, from, to, oi, flag)
+}
+
 func (c *Client) history(ctx context.Context, symbol string, res Resolution, from, to market.Date, oi bool, cont string) ([]Candle, error) {
 	var out []Candle
 	for _, w := range windows(from, to, res.maxDays()) {

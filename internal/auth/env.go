@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -81,4 +82,72 @@ func ProvidersFromEnv(baseURL string) map[string]Provider {
 		out["breeze"] = &Breeze{APIKey: k}
 	}
 	return out
+}
+
+// Auto is a broker login that needs no one at the browser.
+type Auto interface {
+	Name() string
+	Auto(ctx context.Context) (Token, error)
+}
+
+// AutoFromEnv builds the automatic logins whose credentials are all set,
+// in Brokers order. A broker with some but not all of them set is an error,
+// so a half-filled .env doesn't pass for "not wanted". Zerodha has none:
+// Kite Connect's terms don't allow an automated login.
+func AutoFromEnv(providers map[string]Provider, b Browser) ([]Auto, error) {
+	var out []Auto
+	var errs []error
+	creds := func(broker string, names ...string) (map[string]string, bool) {
+		v, missing := map[string]string{}, []string{}
+		for _, n := range names {
+			if v[n] = strings.TrimSpace(os.Getenv(n)); v[n] == "" {
+				missing = append(missing, n)
+			}
+		}
+		if len(missing) == len(names) {
+			return nil, false
+		}
+		if len(missing) > 0 {
+			errs = append(errs, fmt.Errorf("%s's automatic login needs %s too", broker, strings.Join(missing, ", ")))
+			return nil, false
+		}
+		if providers[broker] == nil {
+			errs = append(errs, fmt.Errorf("%s's automatic login needs its API keys too", broker))
+			return nil, false
+		}
+		return v, true
+	}
+	totp := func(broker, name, v string) []byte {
+		k, err := ParseTOTPSecret(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %s: %w", broker, name, err))
+		}
+		return k
+	}
+	for _, br := range Brokers {
+		switch br.Name {
+		case "upstox":
+			if v, ok := creds("upstox", "UPSTOX_MOBILE", "UPSTOX_PIN", "UPSTOX_TOTP_KEY"); ok {
+				if k := totp("upstox", "UPSTOX_TOTP_KEY", v["UPSTOX_TOTP_KEY"]); k != nil {
+					out = append(out, &UpstoxAuto{Login: providers["upstox"].(*Upstox), Mobile: v["UPSTOX_MOBILE"],
+						PIN: Secret(v["UPSTOX_PIN"]), TOTP: k, Browser: b})
+				}
+			}
+		case "breeze":
+			if v, ok := creds("breeze", "BREEZE_USER_ID", "BREEZE_PASSWORD", "BREEZE_TOTP_KEY"); ok {
+				if k := totp("breeze", "BREEZE_TOTP_KEY", v["BREEZE_TOTP_KEY"]); k != nil {
+					out = append(out, &BreezeAuto{Login: providers["breeze"].(*Breeze), UserID: v["BREEZE_USER_ID"],
+						Password: Secret(v["BREEZE_PASSWORD"]), TOTP: k, Browser: b})
+				}
+			}
+		case "fyers":
+			if v, ok := creds("fyers", "FYERS_CLIENT_ID", "FYERS_PIN", "FYERS_TOTP_KEY"); ok {
+				if k := totp("fyers", "FYERS_TOTP_KEY", v["FYERS_TOTP_KEY"]); k != nil {
+					out = append(out, &FyersAuto{Login: providers["fyers"].(*Fyers), ClientID: v["FYERS_CLIENT_ID"],
+						PIN: Secret(v["FYERS_PIN"]), TOTP: k})
+				}
+			}
+		}
+	}
+	return out, errors.Join(errs...)
 }

@@ -42,7 +42,7 @@ func runTicks(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("paper ticks", flag.ContinueOnError)
 	dir := fs.String("dir", "data/ticks", "where the day's tick files go")
 	paperDir := fs.String("paper", "data/paper", "the day files: each index's recorded contracts, chosen at the open")
-	probe := fs.Duration("probe", 0, "connect now, subscribe to the NIFTY 50 index (token 256265) and the latest day files' contracts, print what comes for this long, record nothing")
+	probe := fs.Duration("probe", 0, "connect now, subscribe to the NIFTY 50 index (niftyIndexToken) and the latest day files' contracts, print what comes for this long, record nothing")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -127,16 +127,16 @@ type tickFile struct {
 // recordTicks streams until the session ends or the connection fails,
 // subscribing to each index's options once tickDay can choose them.
 func recordTicks(ctx context.Context, d market.Date, dir, paperDir string) error {
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
 	ins, err := kc.Instruments(ctx, "NFO")
 	if err != nil {
-		return fmt.Errorf("kite NFO instruments: %w", err)
+		return fmt.Errorf("NFO instruments: %w", err)
 	}
 	fixed := tickFixed(ins, d)
-	t, err := kite.DialTicker(ctx, kite.TickerURL, kc.APIKey, kc.Token)
+	t, err := kc.Ticker(ctx)
 	if err != nil {
 		return err
 	}
@@ -287,11 +287,11 @@ func tickRow(recv time.Time, t kite.Tick) []string {
 }
 
 func probeTicks(ctx context.Context, wait time.Duration, paperDir string) error {
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
-	t, err := kite.DialTicker(ctx, kite.TickerURL, kc.APIKey, kc.Token)
+	t, err := kc.Ticker(ctx)
 	if err != nil {
 		return err
 	}

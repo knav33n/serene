@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -9,17 +8,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 
+	"serene/internal/chrome"
 	"serene/internal/market"
 )
 
@@ -76,182 +73,6 @@ func waLogin(ctx context.Context) error {
 	fmt.Println("Scan the QR code (phone: WhatsApp, Settings, Linked devices), wait for the chats to load, then close the window.")
 	return exec.CommandContext(ctx, "google-chrome", "--user-data-dir="+dir, "--no-first-run",
 		"--no-default-browser-check", "--new-window", waURL).Run()
-}
-
-// chromePage is one Chrome tab, driven over a pipe: unlike a debugging port,
-// no other program on the machine can use it.
-type chromePage struct {
-	cmd     *exec.Cmd
-	in      *os.File
-	session string
-	gone    chan struct{}
-
-	mu    sync.Mutex
-	last  int
-	calls map[int]chan chromeReply
-}
-
-type chromeReply struct {
-	ID     int             `json:"id"`
-	Result json.RawMessage `json:"result"`
-	Error  *struct {
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
-func openChrome(ctx context.Context, profile string) (*chromePage, error) {
-	toR, toW, err := os.Pipe()
-	if err != nil {
-		return nil, err
-	}
-	fromR, fromW, err := os.Pipe()
-	if err != nil {
-		return nil, errors.Join(err, toR.Close(), toW.Close())
-	}
-	cmd := exec.Command("google-chrome", "--user-data-dir="+profile, "--no-first-run", "--no-default-browser-check",
-		"--remote-debugging-pipe", "--window-size=1300,950", "about:blank")
-	cmd.ExtraFiles = []*os.File{toR, fromW} // Chrome's 3 and 4
-	err = cmd.Start()
-	toR.Close()
-	fromW.Close()
-	if err != nil {
-		toW.Close()
-		fromR.Close()
-		return nil, err
-	}
-	p := &chromePage{cmd: cmd, in: toW, gone: make(chan struct{}), calls: map[int]chan chromeReply{}}
-	go p.read(fromR)
-
-	var targets struct {
-		TargetInfos []struct{ TargetID, Type string }
-	}
-	if err := p.call(ctx, "Target.getTargets", nil, &targets); err != nil {
-		p.close()
-		return nil, fmt.Errorf("%w (is a WhatsApp Chrome window from before still open? Close it)", err)
-	}
-	for _, t := range targets.TargetInfos {
-		if t.Type == "page" {
-			var at struct{ SessionID string }
-			if err := p.call(ctx, "Target.attachToTarget", map[string]any{"targetId": t.TargetID, "flatten": true}, &at); err != nil {
-				p.close()
-				return nil, err
-			}
-			p.session = at.SessionID
-			return p, nil
-		}
-	}
-	p.close()
-	return nil, errors.New("Chrome opened no page")
-}
-
-func (p *chromePage) read(r io.ReadCloser) {
-	defer close(p.gone)
-	defer r.Close()
-	br := bufio.NewReaderSize(r, 1<<16)
-	for {
-		b, err := br.ReadBytes(0)
-		if err != nil {
-			return
-		}
-		var m chromeReply
-		if json.Unmarshal(b[:len(b)-1], &m) != nil || m.ID == 0 {
-			continue // an event
-		}
-		p.mu.Lock()
-		c := p.calls[m.ID]
-		delete(p.calls, m.ID)
-		p.mu.Unlock()
-		if c != nil {
-			c <- m
-		}
-	}
-}
-
-func (p *chromePage) call(ctx context.Context, method string, params map[string]any, out any) error {
-	c := make(chan chromeReply, 1)
-	p.mu.Lock()
-	p.last++
-	id := p.last
-	p.calls[id] = c
-	req := map[string]any{"id": id, "method": method}
-	if params != nil {
-		req["params"] = params
-	}
-	if p.session != "" && !strings.HasPrefix(method, "Browser.") {
-		req["sessionId"] = p.session
-	}
-	b, err := json.Marshal(req)
-	if err == nil {
-		_, err = p.in.Write(append(b, 0))
-	}
-	p.mu.Unlock()
-	if err != nil {
-		return fmt.Errorf("chrome %s: %w", method, err)
-	}
-	select {
-	case m := <-c:
-		if m.Error != nil {
-			return fmt.Errorf("chrome %s: %s", method, m.Error.Message)
-		}
-		if out == nil {
-			return nil
-		}
-		return json.Unmarshal(m.Result, out)
-	case <-p.gone:
-		return fmt.Errorf("chrome %s: the window closed", method)
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// eval runs JavaScript in the page, waits for its promise and decodes the value.
-func (p *chromePage) eval(ctx context.Context, js string, out any) error {
-	var r struct {
-		Result           struct{ Value json.RawMessage }
-		ExceptionDetails *struct {
-			Text      string
-			Exception struct{ Description string }
-		}
-	}
-	if err := p.call(ctx, "Runtime.evaluate", map[string]any{"expression": js, "awaitPromise": true, "returnByValue": true}, &r); err != nil {
-		return err
-	}
-	if e := r.ExceptionDetails; e != nil {
-		return fmt.Errorf("WhatsApp page: %s %s", e.Text, e.Exception.Description)
-	}
-	if out == nil || len(r.Result.Value) == 0 {
-		return nil
-	}
-	return json.Unmarshal(r.Result.Value, out)
-}
-
-func (p *chromePage) click(ctx context.Context, x, y float64) error {
-	for _, t := range []string{"mouseMoved", "mousePressed", "mouseReleased"} {
-		ev := map[string]any{"type": t, "x": x, "y": y}
-		if t != "mouseMoved" {
-			ev["button"], ev["clickCount"] = "left", 1
-		}
-		if err := p.call(ctx, "Input.dispatchMouseEvent", ev, nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// close asks Chrome to quit, so that it saves the login, and waits for it.
-func (p *chromePage) close() {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = p.call(ctx, "Browser.close", nil, nil)
-	done := make(chan struct{})
-	go func() { _ = p.cmd.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		_ = p.cmd.Process.Signal(syscall.SIGTERM)
-		<-done
-	}
-	p.in.Close()
 }
 
 // waRow is a message as the page shows it. Kind is post, notice (joins and the
@@ -416,11 +237,11 @@ func waFetch(ctx context.Context, all bool, args []string) error {
 	if err != nil {
 		return err
 	}
-	p, err := openChrome(ctx, profile)
+	p, err := chrome.Open(ctx, chrome.Options{Bin: "google-chrome", Profile: profile, Args: []string{"--window-size=1300,950"}})
 	if err != nil {
 		return err
 	}
-	defer p.close()
+	defer p.Close()
 	// One source's failure doesn't cost the other's posts.
 	var errs []error
 	for _, s := range sources {
@@ -433,7 +254,7 @@ func waFetch(ctx context.Context, all bool, args []string) error {
 }
 
 // waReadChat opens one source, scrolls up to the span's first day and saves its posts.
-func waReadChat(ctx context.Context, p *chromePage, src waSource, dir string, span waSpan, today market.Date) error {
+func waReadChat(ctx context.Context, p *chrome.Page, src waSource, dir string, span waSpan, today market.Date) error {
 	if err := waOpen(ctx, p, src); err != nil {
 		return err
 	}
@@ -445,20 +266,20 @@ func waReadChat(ctx context.Context, p *chromePage, src waSource, dir string, sp
 	// read takes in the page as it is now, with its pictures.
 	read := func() ([]waRow, error) {
 		var rows []waRow
-		if err := p.eval(ctx, "serene.rows()", &rows); err != nil {
+		if err := p.Eval(ctx, "serene.rows()", &rows); err != nil {
 			return nil, err
 		}
 		cut := false
 		for _, r := range rows {
 			if r.More {
 				cut = true
-				if err := p.eval(ctx, "serene.more("+jsString(r.ID)+")", nil); err != nil {
+				if err := p.Eval(ctx, "serene.more("+jsString(r.ID)+")", nil); err != nil {
 					return nil, err
 				}
 			}
 		}
 		if cut {
-			if err := p.eval(ctx, "serene.rows()", &rows); err != nil {
+			if err := p.Eval(ctx, "serene.rows()", &rows); err != nil {
 				return nil, err
 			}
 		}
@@ -496,7 +317,7 @@ func waReadChat(ctx context.Context, p *chromePage, src waSource, dir string, sp
 				break
 			}
 			var drawn bool
-			if err := p.eval(ctx, "serene.show("+jsString(id)+")", &drawn); err != nil {
+			if err := p.Eval(ctx, "serene.show("+jsString(id)+")", &drawn); err != nil {
 				return err
 			}
 			if rows, err = read(); err != nil {
@@ -511,7 +332,7 @@ func waReadChat(ctx context.Context, p *chromePage, src waSource, dir string, sp
 			break
 		}
 		var more bool
-		if err := p.eval(ctx, "serene.up()", &more); err != nil {
+		if err := p.Eval(ctx, "serene.up()", &more); err != nil {
 			return err
 		}
 		if more {
@@ -523,16 +344,16 @@ func waReadChat(ctx context.Context, p *chromePage, src waSource, dir string, sp
 	return waSave(seen, pics, today, span)
 }
 
-func waOpen(ctx context.Context, p *chromePage, src waSource) error {
+func waOpen(ctx context.Context, p *chrome.Page, src waSource) error {
 	// This returns once the new page is in place; the script has to come after it.
-	if err := p.call(ctx, "Page.navigate", map[string]any{"url": waURL}, nil); err != nil {
+	if err := p.Call(ctx, "Page.navigate", map[string]any{"url": waURL}, nil); err != nil {
 		return err
 	}
-	if err := p.eval(ctx, waScript, nil); err != nil {
+	if err := p.Eval(ctx, waScript, nil); err != nil {
 		return err
 	}
 	var state string
-	if err := p.eval(ctx, "serene.start()", &state); err != nil {
+	if err := p.Eval(ctx, "serene.start()", &state); err != nil {
 		return err
 	}
 	switch state {
@@ -544,34 +365,34 @@ func waOpen(ctx context.Context, p *chromePage, src waSource) error {
 	}
 	var at *struct{ X, Y float64 }
 	if src.Channel {
-		if err := p.eval(ctx, "serene.channels()", &at); err != nil {
+		if err := p.Eval(ctx, "serene.channels()", &at); err != nil {
 			return err
 		}
 		if at == nil {
 			return errors.New("no Channels button: WhatsApp may have changed its page")
 		}
-		if err := p.click(ctx, at.X, at.Y); err != nil {
+		if err := p.Click(ctx, at.X, at.Y); err != nil {
 			return err
 		}
 		at = nil
 	}
-	if err := p.eval(ctx, fmt.Sprintf("serene.find(%s,%t)", jsString(src.Chat), src.Channel), &at); err != nil {
+	if err := p.Eval(ctx, fmt.Sprintf("serene.find(%s,%t)", jsString(src.Chat), src.Channel), &at); err != nil {
 		return err
 	}
 	if at == nil {
 		return errors.New("it isn't in WhatsApp's list (a channel has to be followed)")
 	}
-	if err := p.click(ctx, at.X, at.Y); err != nil {
+	if err := p.Click(ctx, at.X, at.Y); err != nil {
 		return err
 	}
 	var ok bool
-	if err := p.eval(ctx, "serene.opened("+jsString(src.Chat)+")", &ok); err != nil {
+	if err := p.Eval(ctx, "serene.opened("+jsString(src.Chat)+")", &ok); err != nil {
 		return err
 	}
 	if !ok {
 		return errors.New("it didn't open: WhatsApp may have changed its page")
 	}
-	if err := p.eval(ctx, "serene.bottom()", &ok); err != nil {
+	if err := p.Eval(ctx, "serene.bottom()", &ok); err != nil {
 		return err
 	}
 	if !ok {
@@ -580,10 +401,7 @@ func waOpen(ctx context.Context, p *chromePage, src waSource) error {
 	return nil
 }
 
-func jsString(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
-}
+func jsString(s string) string { return chrome.JSString(s) }
 
 // waPics saves pictures. They are fetched before their day is known, so they
 // wait in memory until waSave puts them in the day's directory.
@@ -624,13 +442,13 @@ func (w *waPics) load() error {
 	return nil
 }
 
-func (w *waPics) get(ctx context.Context, p *chromePage, id string, n int) error {
+func (w *waPics) get(ctx context.Context, p *chrome.Page, id string, n int) error {
 	key := waPicKey(id, n)
 	if _, ok := w.got[key]; ok || w.have[key] != "" || w.failed[key] {
 		return nil
 	}
 	var img *struct{ Type, Data string }
-	if err := p.eval(ctx, fmt.Sprintf("serene.image(%s,%d)", jsString(id), n), &img); err != nil {
+	if err := p.Eval(ctx, fmt.Sprintf("serene.image(%s,%d)", jsString(id), n), &img); err != nil {
 		return err
 	}
 	if img == nil || imageExt(img.Type) == "" {

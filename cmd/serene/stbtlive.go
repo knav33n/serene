@@ -116,7 +116,7 @@ func stbtMode() string {
 }
 
 // stbtPaper is the paper account for st, filled against Kite prices.
-func stbtPaper(kc *kite.Client, r live.STBTRules, st *stbtState) (*live.Paper, *kitePaperPrices) {
+func stbtPaper(kc marketData, r live.STBTRules, st *stbtState) (*live.Paper, *kitePaperPrices) {
 	if st.Paper == nil {
 		st.Paper = &live.PaperBook{}
 	}
@@ -213,7 +213,7 @@ type stbtChain struct {
 	lot      int64
 }
 
-func loadSTBTChain(ctx context.Context, kc *kite.Client, r live.STBTRules) (*stbtChain, error) {
+func loadSTBTChain(ctx context.Context, kc marketData, r live.STBTRules) (*stbtChain, error) {
 	ins, err := kc.Instruments(ctx, r.Exchange)
 	if err != nil {
 		return nil, fmt.Errorf("kite %s instruments: %w", r.Exchange, err)
@@ -250,7 +250,7 @@ func (ch *stbtChain) nearest(today market.Date) market.Date {
 var stbtIndexKey = map[string]string{"NIFTY": "NSE:NIFTY 50", "SENSEX": "BSE:SENSEX"}
 
 // stbtPick is today's ATM straddle at the entry time, with a margin check.
-func stbtPick(ctx context.Context, kc *kite.Client, r live.STBTRules, ch *stbtChain, exp market.Date) (*live.STBTPick, error) {
+func stbtPick(ctx context.Context, kc marketData, zc *kite.Client, r live.STBTRules, ch *stbtChain, exp market.Date) (*live.STBTPick, error) {
 	qs, err := kc.Quotes(ctx, []string{stbtIndexKey[r.Index]})
 	if err != nil {
 		return nil, err
@@ -287,11 +287,14 @@ func stbtPick(ctx context.Context, kc *kite.Client, r live.STBTRules, ch *stbtCh
 		orders = append(orders, kite.OrderRequest{Exchange: r.Exchange, Symbol: p.Legs[j].Symbol, Side: "SELL", Type: "LIMIT",
 			Product: "NRML", Qty: p.Lot, Price: math.Round(px*20) / 20})
 	}
-	need, err := kc.BasketMargin(ctx, orders)
+	if zc == nil { // paper: no Zerodha login, and margin doesn't limit a paper trade
+		return p, nil
+	}
+	need, err := zc.BasketMargin(ctx, orders)
 	if err != nil {
 		return nil, fmt.Errorf("basket margin: %w", err)
 	}
-	have, err := kc.EquityFunds(ctx)
+	have, err := zc.EquityFunds(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -323,11 +326,17 @@ func liveSTBT(ctx context.Context, client *slack.Client, channel string, r live.
 			return nil // nothing working and not the entry window: no Kite calls
 		}
 	}
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
-	k := &stbtKite{kc: kc, exch: r.Exchange}
+	var zc *kite.Client
+	if stbtLive {
+		if zc, err = kiteClient(ctx); err != nil {
+			return err
+		}
+	}
+	k := &stbtKite{kc: zc, exch: r.Exchange}
 	var b live.STBTBroker = k
 	var pr *kitePaperPrices
 	if !stbtLive {
@@ -347,7 +356,7 @@ func liveSTBT(ctx context.Context, client *slack.Client, channel string, r live.
 			}
 			fmt.Printf("%s: nearest expiry %s, entry day today %v, next entry day %s at %s; lot %d\n",
 				r.Name, exp, live.EntryDay(today, exp), next, r.Entry, ch.lot)
-			if p, err := stbtPick(ctx, kc, r, ch, exp); err != nil {
+			if p, err := stbtPick(ctx, kc, zc, r, ch, exp); err != nil {
 				fmt.Printf("  pick: %v\n", err)
 			} else {
 				for _, l := range p.Legs {
@@ -356,7 +365,7 @@ func liveSTBT(ctx context.Context, client *slack.Client, channel string, r live.
 				fmt.Printf("  spot %.2f, margin ₹%.0f, funds ₹%.0f, skip %q\n", p.Spot, p.Margin, p.Funds, p.Skip)
 			}
 		} else if r.WantsPick(&st.STBTState, now, exp) {
-			if pick, err = stbtPick(ctx, kc, r, ch, exp); err != nil {
+			if pick, err = stbtPick(ctx, kc, zc, r, ch, exp); err != nil {
 				return err
 			}
 		}

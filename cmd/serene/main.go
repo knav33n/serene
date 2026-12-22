@@ -201,6 +201,9 @@ func run(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "auth" {
 		return runAuth(ctx, args[1:])
 	}
+	if len(args) > 0 && args[0] == "feed" {
+		return runFeed(ctx, args[1:])
+	}
 	if len(args) > 0 && args[0] == "manual" {
 		return runManual(ctx, args[1:])
 	}
@@ -1160,6 +1163,9 @@ func runAuth(ctx context.Context, args []string) error {
 	addr := fs.String("addr", "127.0.0.1:8080", "local address; must match the redirect URLs registered with each broker")
 	_, hearthErr := os.Stat(hearthEnv)
 	noOpen := fs.Bool("no-open", false, "don't open the page in the browser")
+	force := fs.Bool("force", false, "auto: log in again even when the stored login lasts the day")
+	show := fs.Bool("show", false, "auto: show Chrome's window instead of running it headless")
+	useSlack := fs.Bool("slack", false, "auto: post failures to SLACK_ALERT_CHANNEL")
 	toHearth := fs.Bool("hearth", hearthErr == nil, "also store Zerodha and Upstox logins on hearth (needs "+hearthEnv+" and the iac AWS profile)")
 	sub := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -1185,6 +1191,8 @@ func runAuth(ctx context.Context, args []string) error {
 	srv := &auth.Server{Addr: *addr, Providers: providers, Store: store}
 
 	switch sub {
+	case "auto": // on hearth, from the serene-autologin timer
+		return authAuto(ctx, store, providers, names, *force, *show, *useSlack)
 	case "put": // on hearth, from serene auth's push
 		return authPut(ctx, store, names)
 	case "push":

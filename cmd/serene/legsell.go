@@ -124,7 +124,7 @@ func legSellPass(ctx context.Context, cfg paper.LegSellConfig, st *legSellState,
 	if len(work) == 0 && !picking {
 		return nil
 	}
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -173,7 +173,7 @@ func legSellPass(ctx context.Context, cfg paper.LegSellConfig, st *legSellState,
 	return errors.Join(errs...)
 }
 
-func legSellBars(ctx context.Context, kc *kite.Client, token int64, from market.Date, now time.Time) ([]paper.FlyBar, error) {
+func legSellBars(ctx context.Context, kc marketData, token int64, from market.Date, now time.Time) ([]paper.FlyBar, error) {
 	cs, err := kc.Candles(ctx, token, "minute", from.At(9, 15), now, false)
 	if err != nil {
 		return nil, err
@@ -187,7 +187,7 @@ func legSellBars(ctx context.Context, kc *kite.Client, token int64, from market.
 
 // legSellChain is NIFTY's next expiry after today: its strikes on the step
 // within 1,500 points of spot.
-func legSellChain(ctx context.Context, kc *kite.Client, cfg paper.LegSellConfig, today market.Date) (*legSellDay, []kite.Instrument, error) {
+func legSellChain(ctx context.Context, kc marketData, cfg paper.LegSellConfig, today market.Date) (*legSellDay, []kite.Instrument, error) {
 	ins, err := kc.Instruments(ctx, "NFO")
 	if err != nil {
 		return nil, nil, fmt.Errorf("kite NFO instruments: %w", err)
@@ -236,7 +236,7 @@ func legSellNear(cfg paper.LegSellConfig, chain []kite.Instrument, last func(kit
 }
 
 // legSellPick is today's call and put, by their 09:30 bars' opens.
-func legSellPick(ctx context.Context, kc *kite.Client, cfg paper.LegSellConfig, today market.Date) (*legSellDay, error) {
+func legSellPick(ctx context.Context, kc marketData, cfg paper.LegSellConfig, today market.Date) (*legSellDay, error) {
 	d, chain, err := legSellChain(ctx, kc, cfg, today)
 	if err != nil {
 		return nil, err
@@ -278,7 +278,7 @@ func legSellPick(ctx context.Context, kc *kite.Client, cfg paper.LegSellConfig, 
 func legSellCheck(ctx context.Context, cfg paper.LegSellConfig, st *legSellState) error {
 	now := time.Now().In(market.IST)
 	today := market.DateOf(now)
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}

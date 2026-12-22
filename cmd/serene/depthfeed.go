@@ -31,7 +31,7 @@ type depthLeg struct {
 // expiry, the 09:15 open rounded to 100), named for Fyers and Upstox. It is
 // nil, with no error, before Kite has the 09:15 bar.
 func depthLegs(ctx context.Context, d market.Date, paperDir string) ([]depthLeg, error) {
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return nil, err
 	}

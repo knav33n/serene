@@ -104,7 +104,7 @@ func ironFlyPass(ctx context.Context, client *slack.Client, channel string, chec
 	if st.Reported || st.Skipped != "" {
 		return nil
 	}
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -150,7 +150,7 @@ func ironFlyPass(ctx context.Context, client *slack.Client, channel string, chec
 }
 
 // newFlyDay picks the day's expiry, options and future from Kite's list.
-func newFlyDay(ctx context.Context, kc *kite.Client, cfg paper.FlyConfig, today market.Date) (flyDay, error) {
+func newFlyDay(ctx context.Context, kc marketData, cfg paper.FlyConfig, today market.Date) (flyDay, error) {
 	st := flyDay{Day: today, Symbols: map[string]string{}}
 	ins, err := kc.Instruments(ctx, "NFO")
 	if err != nil {
@@ -195,7 +195,7 @@ func newFlyDay(ctx context.Context, kc *kite.Client, cfg paper.FlyConfig, today 
 }
 
 // flyMarket is the chain's quotes and the future's bars now.
-func flyMarket(ctx context.Context, kc *kite.Client, st *flyDay, now time.Time) (paper.FlyTick, error) {
+func flyMarket(ctx context.Context, kc marketData, st *flyDay, now time.Time) (paper.FlyTick, error) {
 	t := paper.FlyTick{Now: now, Quotes: map[string]paper.FlyQuote{}}
 	keys := []string{niftyIndexQuote}
 	for _, s := range st.Symbols {

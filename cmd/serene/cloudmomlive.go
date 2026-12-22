@@ -97,9 +97,15 @@ func runLiveCloudMom(ctx context.Context, args []string) error {
 	if !*check && !cmMarketDay(now) {
 		return nil
 	}
-	kc, err := kiteClient(ctx)
+	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
+	}
+	var zc *kite.Client
+	if *liveFlag {
+		if zc, err = kiteClient(ctx); err != nil {
+			return err
+		}
 	}
 	ins, err := cmInstruments(ctx, kc, *liveDir, now)
 	if err != nil {
@@ -116,7 +122,7 @@ func runLiveCloudMom(ctx context.Context, args []string) error {
 			return fmt.Errorf("CloudMomentum trades only %s", strings.Join(cmNames, ", "))
 		}
 		for _, tf := range tfs {
-			r := &cmRun{ctx: ctx, kc: kc, ins: ins, costs: costs, client: client, channel: channel, name: name, tf: tf, now: now,
+			r := &cmRun{ctx: ctx, kc: kc, zc: zc, ins: ins, costs: costs, client: client, channel: channel, name: name, tf: tf, now: now,
 				liveDir: *liveDir, report: *report, buffer: *buffer, stopBuf: *stopBuf, check: *check, live: *liveFlag}
 			err := r.step()
 			if !*check {
@@ -194,7 +200,7 @@ func cmBoundary(now time.Time, minutes int) (close, start time.Time, ok bool) {
 }
 
 // cmInstruments is Kite's MCX instrument list, cached for the day.
-func cmInstruments(ctx context.Context, kc *kite.Client, dir string, now time.Time) ([]kite.Instrument, error) {
+func cmInstruments(ctx context.Context, kc marketData, dir string, now time.Time) ([]kite.Instrument, error) {
 	path := filepath.Join(dir, "kite-mcx-"+market.DateOf(now.In(market.IST)).String()+".json")
 	var ins []kite.Instrument
 	if ok, err := readJSONFile(path, &ins); err == nil && ok && len(ins) > 0 {
@@ -218,7 +224,8 @@ func cmInstruments(ctx context.Context, kc *kite.Client, dir string, now time.Ti
 
 type cmRun struct {
 	ctx     context.Context
-	kc      *kite.Client
+	kc      marketData   // Fyers
+	zc      *kite.Client // Zerodha, for --live orders only
 	ins     []kite.Instrument
 	costs   *cost.Schedule
 	client  *slack.Client
@@ -307,7 +314,7 @@ func (r *cmRun) step() (rerr error) {
 		return fmt.Errorf("no %s future with %d+ days to expiry", name, mcx.CloudMomAggressive.MinDTE)
 	}
 
-	var b live.Broker = &live.Zerodha{C: r.kc, Symbols: r.syms, Exchange: "MCX", Product: "NRML"}
+	var b live.Broker = &live.Zerodha{C: r.zc, Symbols: r.syms, Exchange: "MCX", Product: "NRML"}
 	paperPath := filepath.Join(r.liveDir, "cloudmom-"+name+r.tf.Suffix+"-paper.json")
 	var book live.PaperBook
 	if !r.live {

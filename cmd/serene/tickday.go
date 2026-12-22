@@ -10,15 +10,15 @@ import (
 	"path/filepath"
 	"time"
 
-	"serene/internal/kite"
 	"serene/internal/market"
 )
 
-// niftyIndexToken is Kite's instrument token for the NIFTY 50 index.
-const niftyIndexToken = 256265
+// niftyIndexToken is the NIFTY 50 index's token: its Fyers fyToken, since the
+// market data moved to Fyers (2026-12-22; Kite's was 256265).
+const niftyIndexToken = 101000000026000
 
-// tickIndex is an index whose options the tick recorder follows: its Kite
-// index token, its options' Kite exchange and the strike step.
+// tickIndex is an index whose options the tick recorder follows: its index
+// token (Fyers fyToken), its options' Kite exchange and the strike step.
 type tickIndex struct {
 	Name     string
 	Token    int64
@@ -31,8 +31,8 @@ type tickIndex struct {
 // its nearest expiry, ATM and ±100, from the 09:15 open, like the others).
 var tickIndices = []tickIndex{
 	{Name: "NIFTY", Token: niftyIndexToken, Exchange: market.NFO, Step: 100},
-	{Name: "SENSEX", Token: 265, Exchange: market.BFO, Step: 100},
-	{Name: "BANKNIFTY", Token: 260105, Exchange: market.NFO, Step: 100}, // NSE:NIFTY BANK
+	{Name: "SENSEX", Token: 12100000001, Exchange: market.BFO, Step: 100},        // BSE:SENSEX-INDEX
+	{Name: "BANKNIFTY", Token: 101000000026009, Exchange: market.NFO, Step: 100}, // NSE:NIFTYBANK-INDEX
 }
 
 // tickStrikeOffsets: the strikes recorded around the 09:15 open's ATM, in
@@ -72,7 +72,7 @@ func tickDayPath(dir string, x tickIndex, d market.Date) string {
 // tickDay loads or makes x's contract choice for d: the nearest expiry's
 // CE and PE at the 09:15 open rounded to Step, and ±Step. It is nil, with
 // no error, until Kite has the index's 09:15 bar (from about 09:16).
-func tickDay(ctx context.Context, kc *kite.Client, x tickIndex, d market.Date, now time.Time, dir string) (*tickDayState, error) {
+func tickDay(ctx context.Context, kc marketData, x tickIndex, d market.Date, now time.Time, dir string) (*tickDayState, error) {
 	path := tickDayPath(dir, x, d)
 	var st tickDayState
 	if ok, err := readJSONFile(path, &st); err != nil || ok {
