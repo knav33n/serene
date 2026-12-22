@@ -14,7 +14,10 @@ import (
 // Quote is one instrument's market snapshot.
 type Quote struct {
 	Last          float64  `json:"last_price"`
-	Volume        int64    `json:"volume"` // traded today, in units
+	Volume        int64    `json:"volume"`        // traded today, in units
+	AvgPrice      float64  `json:"average_price"` // today's volume-weighted average
+	BuyQty        int64    `json:"buy_quantity"`  // pending bids, all levels
+	SellQty       int64    `json:"sell_quantity"` // pending offers, all levels
 	OI            float64  `json:"oi"`
 	OHLC          OHLC     `json:"ohlc"`
 	Timestamp     kiteTime `json:"timestamp"`

@@ -420,6 +420,32 @@ hearth runs it every minute (`serene-legsell.timer`). Every leg is in `data/live
 [NIFTY Leg Selling](https://docs.google.com/spreadsheets/d/1z3Cmno5twGQ7cayE0XY78i8BpOdETKSVzXeJYpYGX0Q) sheet;
 failures go to `SLACK_ALERT_CHANNEL`. `--check` shows the next expiry, prices and open legs.
 
+## Order-flow bear spreads (paper)
+
+`serene paper oflow` forward tests the order-flow terminal in `~/Workspace/order-flow` (Tredye Flow Alerts)
+from 2026-12-23; it places no orders. At 09:20 it ranks every F&O stock (NFO futures with an NSE equity,
+~218) by the terminal's **Strongest Flow**, ported to Go in `internal/oflow`:
+
+- five checks: price vs VWAP (Kite's average price), price vs point of control, buy %, CVD, and book
+  imbalance (Kite's total bid vs offer quantity; with no book, the sign of the day's change stands in);
+- POC, CVD and buy % come from each stock's 1-minute bars since 09:15 (the terminal's own bar fallback,
+  the tick rule), not its live aggressor classifier, so the picks can differ slightly from its screen;
+- strength 0–100 scaled by the universe's 90th percentiles; bears are stocks down on the day, ordered by
+  bearish flow, bearish checks, strength, rupees sold, then the bigger fall.
+
+The top two bears (skipping any down 10%+, the terminal's event risk) each get a 1-lot put spread of the
+first expiry after today: buy the put nearest the price, sell the next listed strike below. Entry is at the
+live ask and bid once the ranking is done (~09:21:45), retried until 09:30; both close at 15:15 at the bid
+and ask (last price if none by 15:25). No stop, no target.
+
+hearth runs it every minute 09:20–15:25 (`serene-oflow.timer`). Every day is in `data/live/oflow.json`
+and the [Order Flow Bear Spreads](https://docs.google.com/spreadsheets/d/1mBjHJjFwZmOlmyYgXdgeycb2qoQXW0CFgET2NNCS1lI)
+sheet (Trades, Daily, Ranking, Summary); failures go to `SLACK_ALERT_CHANNEL`. `--check` ranks now, or a
+past minute with `--at "2026-12-22 09:20"` (bars only, ~3 minutes), and shows the spreads it would buy.
+
+`internal/oflow/testdata/golden.json` is a fixed random universe run through the terminal's own
+`tapeFlowStats`, `scoreAndRankUniverse` and FLOW_SCORE comparator; the Go port must match it exactly.
+
 ## Google Sheets
 
 A service account (`secrets/google-sheets.json`, hearth's `GOOGLE_SHEETS_*`) fills the sheets. It has no

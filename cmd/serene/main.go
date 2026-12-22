@@ -141,6 +141,7 @@ Not built yet:
   serene paper sd             [--calls FILE] [--sheet ID]   (what came of each call of the WhatsApp channel Multi-Asset Trading with SD, from ~/INSIGHTS/multi-asset-sd/calls.json and Kite 1m bars, MCX from the Fyers store, to its Google Sheet; deploy/hearth/edge.sh runs it too)
   serene paper ironfly        [--slack] [--check] [--replay <day>/chain.csv]   (NIFTY ATM iron fly 09:22–15:00, 2 lots on paper: one book adjusts on a held opening-range break, one never does; one pass a minute, all to SLACK_IRONFLY_CHANNEL)
   serene paper legsell        [--slack] [--check] [--sync-sheet] [--sheet ID]   (NIFTY call and put nearest ₹100 at 09:30, each sold after a 3% fall, 30% stop, closed 09:25 the next trading day; first expiry after today; on paper, every leg in a Google Sheet)
+  serene paper oflow          [--slack] [--check [--at "2026-12-22 09:20"]] [--sync-sheet] [--sheet ID]   (09:20: F&O stocks ranked by the order-flow terminal's Strongest Flow from Kite; the top 2 bearish each get a 1-lot put spread, nearest put less the next strike below, closed 15:15; on paper, every spread in a Google Sheet)
   serene live stbt            [--slack] [--check] [--only nifty|sensex] [--live] [--sheet ID]   (1DTE ATM straddles, STBT: NIFTY 13:00 W&T −5 / SENSEX 11:00 W&T −10, SL 40% trail 20/10, re-entry at cost; 1 lot each on paper, every straddle in a Google Sheet)
   serene live cloudmom        [--slack] [--check] [--names GOLDM,SILVERM] [--frames 1h,2h] [--live] [--sheet ID]   (CloudMomentum aggressive: 1h and 2h, long+short, 3/5 vote, swing break, 3×ATR stop; 1 lot each on paper, every trade in a Google Sheet)
   serene research cloudmom    [--data ~/INSIGHTS/fyers/mcx] [--from 2026-01-01] [--to DATE] [--slip-ticks 1]   (replay; matches backtest101's bt-futures run)
@@ -342,6 +343,8 @@ func run(ctx context.Context, args []string) error {
 		return runIronFly(ctx, rest)
 	case "paper legsell":
 		return runLegSell(ctx, rest)
+	case "paper oflow":
+		return runOFlow(ctx, rest)
 	case "live stbt":
 		return runLiveSTBT(ctx, rest)
 	case "live cloudmom":

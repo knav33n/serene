@@ -1,0 +1,16 @@
+[Unit]
+Description=serene paper oflow, one pass a minute 09:20–15:25 on trading days
+
+[Timer]
+# 09:20 ranks the F&O stocks (about 90 s of Kite requests) and buys the two put
+# spreads; 15:15 closes them, waiting for a bid and ask until 15:25. Holidays
+# and other minutes do nothing. Twelve seconds in, so the 09:19 bar is in
+# Kite's candles. A pass still running skips the next minute's.
+OnCalendar=Mon..Fri *-*-* 09:20..59:12 Asia/Kolkata
+OnCalendar=Mon..Fri *-*-* 10..14:*:12 Asia/Kolkata
+OnCalendar=Mon..Fri *-*-* 15:00..25:12 Asia/Kolkata
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
