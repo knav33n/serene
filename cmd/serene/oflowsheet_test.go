@@ -31,7 +31,7 @@ func TestOFlowTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	day := market.Date{Year: 2026, Month: 12, Day: 23}
+	day := market.Date{Year: 2026, Month: 12, Day: 28}
 	at := day.At(9, 21)
 	exp := market.Date{Year: 2026, Month: 12, Day: 29}
 	closed := &paper.OFlowSpread{Stock: "KOTAKBANK", Rank: 1, Expiry: exp, Lot: 2000, Lots: 1, State: paper.OFlowClosed,
@@ -41,7 +41,8 @@ func TestOFlowTables(t *testing.T) {
 	open := &paper.OFlowSpread{Stock: "PFC", Rank: 2, Expiry: exp, Lot: 1300, Lots: 1, State: paper.OFlowOpen,
 		Long: paper.OFlowLeg{Strike: 305, Entry: 4}, Short: paper.OFlowLeg{Strike: 300, Entry: 2}, EnteredAt: at, Mark: -500}
 	st := &oflowState{Days: []*oflowDay{
-		{Day: market.Date{Year: 2026, Month: 12, Day: 22}, Skipped: "Not ranked by 09:30"},
+		{Day: market.Date{Year: 2026, Month: 12, Day: 22}, Skipped: "before the test: left out"},
+		{Day: market.Date{Year: 2026, Month: 12, Day: 24}, Skipped: "Not ranked by 09:30"},
 		{Day: day, Spreads: []*paper.OFlowSpread{closed, open}, Ranking: []oflowRanked{{Rank: 1, Stock: "KOTAKBANK"}, {Rank: 2, Stock: "PFC"}}},
 	}}
 	tables, err := oflowTables(paper.DefaultOFlow(), st, costs)

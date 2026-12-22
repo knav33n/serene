@@ -116,7 +116,12 @@ const oflowRankedShown = 10
 func oflowPass(ctx context.Context, cfg paper.OFlowConfig, st *oflowState, path string, now time.Time) error {
 	now = now.In(market.IST)
 	today, m := market.DateOf(now), minuteOfDay(now)
-	if !market.NSETradingDay(today) || m < cfg.Rank || m > cfg.ExitBy {
+	if early := oflowFrom(st, cfg.Start); early > 0 { // a pass before the test began wrote a day
+		if err := writeJSONFile(path, st); err != nil {
+			return err
+		}
+	}
+	if today.Before(cfg.Start) || !market.NSETradingDay(today) || m < cfg.Rank || m > cfg.ExitBy {
 		return nil
 	}
 	var errs []error
@@ -202,6 +207,19 @@ func oflowPass(ctx context.Context, cfg paper.OFlowConfig, st *oflowState, path 
 		}
 	}
 	return errors.Join(append(errs, writeJSONFile(path, st))...)
+}
+
+// oflowFrom drops the days before start, returning how many.
+func oflowFrom(st *oflowState, start market.Date) int {
+	kept := st.Days[:0]
+	for _, d := range st.Days {
+		if !d.Day.Before(start) {
+			kept = append(kept, d)
+		}
+	}
+	n := len(st.Days) - len(kept)
+	st.Days = kept
+	return n
 }
 
 // oflowStock is an F&O stock: its NSE token and its puts.

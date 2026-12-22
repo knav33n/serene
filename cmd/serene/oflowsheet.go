@@ -84,6 +84,9 @@ func oflowTables(cfg paper.OFlowConfig, st *oflowState, costs *cost.Schedule) ([
 	monthly := map[string]float64{}
 	var months []string
 	for _, d := range st.Days {
+		if d.Day.Before(cfg.Start) {
+			continue
+		}
 		if d.Skipped != "" && len(d.Spreads) == 0 {
 			skipped++
 			daily.Rows = append(daily.Rows, []any{d.Day.String(), "", 0, "Skipped: " + d.Skipped, "", "", "", "", "", ""})

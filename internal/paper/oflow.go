@@ -15,21 +15,23 @@ import (
 // after today, one lot. Hold to 15:15; no stop, no target. Frozen for the
 // forward test from 2026-12-23.
 type OFlowConfig struct {
-	Rank       int     // minute of the day the stocks are ranked (its bar is not in yet)
-	EnterBy    int     // last minute a spread can be entered
-	Exit       int     // minute the spreads are closed
-	ExitBy     int     // last minute to wait for a bid and ask before using the last price
-	Picks      int     // stocks a day
-	Lots       int64   // a spread
-	EventPct   float64 // a stock down this much or more is skipped (the terminal's EVENT RISK)
-	Capital    float64 // ₹, for drawdown in %
-	RankWithin int     // minutes after Rank that ranking is still tried
+	Rank       int         // minute of the day the stocks are ranked (its bar is not in yet)
+	EnterBy    int         // last minute a spread can be entered
+	Exit       int         // minute the spreads are closed
+	ExitBy     int         // last minute to wait for a bid and ask before using the last price
+	Picks      int         // stocks a day
+	Lots       int64       // a spread
+	EventPct   float64     // a stock down this much or more is skipped (the terminal's EVENT RISK)
+	Capital    float64     // ₹, for drawdown in %
+	RankWithin int         // minutes after Rank that ranking is still tried
+	Start      market.Date // first day of the forward test
 }
 
 // DefaultOFlow is the frozen forward test.
 func DefaultOFlow() OFlowConfig {
 	return OFlowConfig{Rank: 9*60 + 20, EnterBy: 9*60 + 30, Exit: 15*60 + 15, ExitBy: 15*60 + 25, Picks: 2, Lots: 1,
-		EventPct: -10, Capital: 100000, RankWithin: 10}
+		EventPct: -10, Capital: 100000, RankWithin: 10,
+		Start: market.Date{Year: 2026, Month: 12, Day: 23}}
 }
 
 // OFlowExpiry is the first expiry after today: on an expiry day, the next.
