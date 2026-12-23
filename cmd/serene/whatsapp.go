@@ -350,6 +350,9 @@ func waReadChat(ctx context.Context, p *chrome.Page, src waSource, dir string, s
 	}
 	err := waSave(seen, pics, today, span)
 	if !reached {
+		if err != nil {
+			err = errors.New(err.Error()) // no longer only a few unread ones
+		}
 		err = errors.Join(err, fmt.Errorf("nothing from before %s came, so its first posts may be missing: run it again", span.from))
 	}
 	return err
@@ -535,17 +538,45 @@ func waMerge(have, got []waPost) []waPost {
 	return out
 }
 
+// waFew is how many unread messages a pull lets pass with a warning.
+const waFew = 2
+
+// waUnread is the error when all was saved but a few messages the page left
+// blank; each is told by its id, day and place. The next pull reads them again.
+type waUnread struct{ rows []string }
+
+func (e *waUnread) Error() string {
+	return fmt.Sprintf("saved, but %d not read: %s", len(e.rows), strings.Join(e.rows, "; "))
+}
+
+// waPlace says where in the chat the i-th message seen is.
+func waPlace(seen *waSeen, i int, today market.Date) string {
+	r := seen.row[seen.order[i]]
+	day := "day unknown"
+	if d, ok := waDate(r.Day, today); ok {
+		day = d.String()
+	}
+	place := "before every dated post"
+	for j := i - 1; j >= 0; j-- {
+		if at, _, ok := waWhen(seen.row[seen.order[j]], today); ok {
+			place = "after the post of " + at.Format("2006-01-02 15:04")
+			break
+		}
+	}
+	return fmt.Sprintf("%s (%s, message %d of %d, %s)", r.ID, day, i+1, len(seen.order), place)
+}
+
 func waSave(seen *waSeen, pics *waPics, today market.Date, span waSpan) error {
 	days := map[string][]waPost{}
-	undated, unread := 0, 0
-	for _, id := range seen.order {
+	undated, unread := 0, []string(nil)
+	for i, id := range seen.order {
 		r := seen.row[id]
 		if r.Kind == "notice" {
 			continue
 		}
 		if r.Kind == "blank" {
 			if d, ok := waDate(r.Day, today); !ok || span.has(d) {
-				unread++
+				unread = append(unread, waPlace(seen, i, today))
 			}
 			continue
 		}
@@ -594,9 +625,12 @@ func waSave(seen *waSeen, pics *waPics, today market.Date, span waSpan) error {
 		p.Missing = strings.Join(missing, "; ")
 		days[d.String()] = append(days[d.String()], p)
 	}
+	for _, u := range unread {
+		fmt.Println("not read:", u)
+	}
 	if len(days) == 0 {
-		if undated+unread > 0 {
-			return fmt.Errorf("no posts saved: %d without a date, %d not read; WhatsApp may have changed its page", undated, unread)
+		if undated+len(unread) > 0 {
+			return fmt.Errorf("no posts saved: %d without a date, %d not read; WhatsApp may have changed its page", undated, len(unread))
 		}
 		fmt.Println("No posts.")
 		return nil
@@ -638,8 +672,12 @@ func waSave(seen *waSeen, pics *waPics, today market.Date, span waSpan) error {
 			}
 		}
 	}
-	if unread > 0 || span.from != span.to && undated > 0 {
-		return fmt.Errorf("saved, but %d messages weren't read and %d have no date: run it again", unread, undated)
+	undatedMatter := span.from != span.to && undated > 0
+	if n := len(unread); n > 0 && n <= waFew && !undatedMatter {
+		return &waUnread{unread}
+	}
+	if len(unread) > 0 || undatedMatter {
+		return fmt.Errorf("saved, but %d messages weren't read and %d have no date: run it again", len(unread), undated)
 	}
 	return nil
 }

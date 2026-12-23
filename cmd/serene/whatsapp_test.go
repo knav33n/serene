@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"serene/internal/market"
@@ -81,5 +83,30 @@ func TestWaSpan(t *testing.T) {
 		if got := c.s.has(d.AddDays(c.add)); got != c.want {
 			t.Errorf("%v has %+d days = %v", c.s, c.add, got)
 		}
+	}
+}
+
+func TestWaSaveUnread(t *testing.T) {
+	today := waTestDay(t, "2026-12-23")
+	span := waSpan{today.AddDays(-1), today}
+	save := func(blanks int) error {
+		rows := []waRow{{ID: "a", Kind: "post", Day: "Today", Time: "10:11", Text: "hi"}}
+		for i := range blanks {
+			rows = append(rows, waRow{ID: string(rune('p' + i)), Kind: "blank", Day: "Today"})
+		}
+		seen := &waSeen{}
+		seen.add(rows)
+		return waSave(seen, &waPics{dir: t.TempDir()}, today, span)
+	}
+	if err := save(0); err != nil {
+		t.Fatal(err)
+	}
+	var few *waUnread
+	err := save(1)
+	if !errors.As(err, &few) || !strings.Contains(err.Error(), "p (2026-12-23, message 2 of 2, after the post of 2026-12-23 10:11)") {
+		t.Errorf("one blank: %v", err)
+	}
+	if err := save(waFew + 1); err == nil || errors.As(err, &few) {
+		t.Errorf("many blanks have to fail: %v", err)
 	}
 }

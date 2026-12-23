@@ -1,0 +1,10 @@
+[Unit]
+Description=serene AWS login reminder, 15:35 IST on NSE trading days
+
+[Timer]
+# The script skips holidays.
+OnCalendar=Mon..Fri 15:35 Asia/Kolkata
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

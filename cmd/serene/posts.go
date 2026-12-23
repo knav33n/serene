@@ -81,11 +81,18 @@ func runPosts(ctx context.Context, args []string) error {
 		return err
 	}
 	state := filepath.Join(home, ".local/state/serene/posts-pull.json")
-	err = postsPull(ctx, postsSources(), state, postsSession(time.Now()), *force, time.Minute)
-	if err != nil && *useSlack {
+	warned, err := postsPull(ctx, postsSources(), state, postsSession(time.Now()), *force, time.Minute)
+	var said []string
+	if err != nil {
+		said = append(said, ":rotating_light: posts pull failed (again: serene posts pull):\n"+err.Error())
+	}
+	if len(warned) > 0 {
+		said = append(said, ":warning: posts pull saved, with a gap (the next pull reads it again):\n"+strings.Join(warned, "\n"))
+	}
+	if len(said) > 0 && *useSlack {
 		client, channel, serr := openSlackChannel(ctx, "SLACK_ALERT_CHANNEL")
 		if serr == nil {
-			serr = client.Post(ctx, channel, ":rotating_light: posts pull failed (again: serene posts pull):\n"+err.Error())
+			serr = client.Post(ctx, channel, strings.Join(said, "\n"))
 		}
 		if serr != nil {
 			fmt.Fprintln(os.Stderr, "slack:", serr)
@@ -96,11 +103,14 @@ func runPosts(ctx context.Context, args []string) error {
 
 // postsPull pulls each source not yet pulled for the session. The state file
 // holds each source's last session, so a run on a holiday finds nothing to do,
-// and a run after a failure or a day off does only what is missing.
-func postsPull(ctx context.Context, sources []postsSource, state string, day market.Date, force bool, wait time.Duration) error {
+// and a run after a failure or a day off does only what is missing. A source
+// that still has a few unread messages after its last try counts as pulled and
+// is in warned: WhatsApp is read from the trading day before, so the next pull
+// covers them.
+func postsPull(ctx context.Context, sources []postsSource, state string, day market.Date, force bool, wait time.Duration) (warned []string, err error) {
 	done := map[string]string{}
 	if _, err := readJSONFile(state, &done); err != nil {
-		return err
+		return nil, err
 	}
 	var fails []string
 	for _, s := range sources {
@@ -114,7 +124,7 @@ func postsPull(ctx context.Context, sources []postsSource, state string, day mar
 				fmt.Fprintf(os.Stderr, "%s: %v; trying again\n", s.Name, err)
 				select {
 				case <-ctx.Done():
-					return ctx.Err()
+					return warned, ctx.Err()
 				case <-time.After(wait):
 				}
 			}
@@ -122,20 +132,26 @@ func postsPull(ctx context.Context, sources []postsSource, state string, day mar
 				break
 			}
 		}
+		var few *waUnread
+		if errors.As(err, &few) {
+			warned = append(warned, fmt.Sprintf("%s: %v", s.Name, err))
+			fmt.Fprintln(os.Stderr, "warning:", warned[len(warned)-1])
+			err = nil
+		}
 		if err != nil {
 			fails = append(fails, fmt.Sprintf("%s: %v", s.Name, err))
 			continue
 		}
 		done[s.Name] = day.String()
 		if err := os.MkdirAll(filepath.Dir(state), 0o755); err != nil {
-			return err
+			return warned, err
 		}
 		if err := writeJSONFile(state, done); err != nil {
-			return err
+			return warned, err
 		}
 	}
 	if len(fails) > 0 {
-		return errors.New(strings.Join(fails, "\n"))
+		return warned, errors.New(strings.Join(fails, "\n"))
 	}
-	return nil
+	return warned, nil
 }

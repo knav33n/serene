@@ -1,0 +1,7 @@
+[Unit]
+Description=serene AWS login reminder: desktop notification and Slack, before the pulls from hearth
+
+[Service]
+Type=oneshot
+ExecStart=%h/Workspace/serene/deploy/aws-login-reminder.sh
+TimeoutStartSec=3min

@@ -446,7 +446,11 @@ channel's screen. `secrets/telegram.session` is a full login to the account: don
 Multi-Asset Trading with SD, each once (`--force` pulls again). For the two on WhatsApp it reads from
 the trading day before, whose evening posts came after that day's pull. The local serene-posts-pull
 timer (`deploy/`, in `~/.config/systemd/user`) runs it at 15:45 IST on trading days, or when the machine
-is next on, opening a Chrome window for WhatsApp; failures go to `SLACK_ALERT_CHANNEL`.
+is next on, opening a Chrome window for WhatsApp; failures go to `SLACK_ALERT_CHANNEL`. One or two messages WhatsApp
+leaves blank after three tries are only a warning there, with their id, day and place: the next pull reads them again.
+
+The local serene-aws-login timer reminds you at 15:35 IST on trading days, on the desktop and in
+`SLACK_ALERT_CHANNEL`, to run `aws sso login --profile iac` before the 16:00 pulls from hearth.
 
 ## Trader's Edge and Multi-Asset Trading with SD (WhatsApp)
 
