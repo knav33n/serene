@@ -44,7 +44,7 @@ const usage = `serene researches and trades Indian index options.
   serene auth status               show each broker's login, never the token
   serene auth logout BROKER        revoke a token at the broker and delete it
   serene auth push [BROKER...]     hand stored logins to hearth again
-  serene auth pull [BROKER...]     copy hearth's logins to this machine
+  serene auth pull [BROKER...]     copy hearth's logins to this machine; a new Fyers login starts fyers watch
 
   serene manual [--addr 127.0.0.1:8767] [--slack] [--limit-wait 60s]   the manual trades page: REAL Nifty orders on Zerodha / Upstox
 
@@ -100,7 +100,7 @@ const usage = `serene researches and trades Indian index options.
   serene fyers probe          [--underlying A,B] [--config configs/fyers.yaml]   (what history Fyers really serves; saves probe.parquet)
   serene fyers lots           (NSE/BSE F&O bhavcopies -> each expiry's lot, strikes and unadjusted price; universe.csv of every F&O stock since 2018)
   serene fyers all            [--underlying A,B]   (everything: spot, then expired options and futures, indices then stocks; runs for days, waits out the daily cap and token expiry)
-  serene fyers sync           [--underlying A,B]   (lots, India VIX, then the MCX metals (mcx in the config: expired futures/options, then listed), then all: every missing spot day and expired option/future, then live; a Fyers login in serene auth starts it in the background, under fyers watch)
+  serene fyers sync           [--underlying A,B]   (lots, India VIX, then the MCX metals (mcx in the config: expired futures/options, then listed), then all: every missing spot day and expired option/future, then live; a Fyers login in serene auth, or a new one from serene auth pull, starts it in the background, under fyers watch)
   serene fyers watch          [--every 5m]         (runs fyers sync to the end: restarts it on errors, keeps a status message updated in SLACK_ALERT_CHANNEL, else SLACK_CHANNEL, posts when done; waits out a sync already running)
   serene fyers mcxlive        [--names GOLD,ZINC] [--max-days 120]   (listed MCX futures, and options in the strike band, 1m with OI, into ~/INSIGHTS/fyers/mcx)
   serene fyers live           [--underlying A,B] [--max-days 120]   (unexpired options in the strike band and futures, 1m with OI, through the last session; default the indices)

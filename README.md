@@ -105,8 +105,8 @@ to and what the page said.
 `serene auth pull` brings those logins to this machine, so it needs none of its
 own: it reads hearth's stored tokens through Systems Manager, still sealed with
 hearth's key, and stores them here. It skips an expired login and keeps a login
-here that is as new or newer. It doesn't start the Fyers data sync, as a login on
-the page does.
+here that is as new or newer. A new Fyers login starts the missing-data download
+(`serene fyers watch`) in the background, as a login on the page does.
 
 ### Market data on hearth: Fyers
 

@@ -193,7 +193,8 @@ const hearthTokensSQL = `SELECT broker, user_id,
 	FROM serene.broker_tokens ORDER BY broker`
 
 // authPull is `serene auth pull [BROKER...]`: it copies hearth's logins into
-// this machine's store.
+// this machine's store. A new Fyers login starts the missing-data download, as
+// one made here does.
 func authPull(ctx context.Context, store auth.Store, names []string) error {
 	for _, n := range names {
 		if !hearthBrokers[n] {
@@ -209,17 +210,22 @@ func authPull(ctx context.Context, store auth.Store, names []string) error {
 	if err != nil {
 		return err
 	}
-	return storePulled(ctx, store, out, key, names, time.Now())
+	pulled, err := storePulled(ctx, store, out, key, names, time.Now())
+	if slices.Contains(pulled, "fyers") {
+		err = errors.Join(err, fyersDataAfterLogin(printDelivery("fyers")))
+	}
+	return err
 }
 
 // storePulled stores the logins in hearthTokensSQL's output, only those named
 // if any are. It passes over an expired login, and one no newer than the valid
-// login already here.
-func storePulled(ctx context.Context, store auth.Store, out, hearthKey string, names []string, now time.Time) error {
+// login already here. It returns the brokers whose login it stored.
+func storePulled(ctx context.Context, store auth.Store, out, hearthKey string, names []string, now time.Time) ([]string, error) {
 	sealer, err := auth.NewSealer(hearthKey)
 	if err != nil {
-		return fmt.Errorf("hearth's SERENE_TOKEN_KEY: %w", err)
+		return nil, fmt.Errorf("hearth's SERENE_TOKEN_KEY: %w", err)
 	}
+	var pulled []string
 	var errs []error
 	seen := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -228,14 +234,18 @@ func storePulled(ctx context.Context, store auth.Store, out, hearthKey string, n
 		}
 		f := strings.Split(line, "\t")
 		if len(f) != 5 {
-			return errors.New("hearth's list of logins isn't in the form expected")
+			return pulled, errors.New("hearth's list of logins isn't in the form expected")
 		}
 		if len(names) > 0 && !slices.Contains(names, f[0]) {
 			continue
 		}
 		seen[f[0]] = true
-		if err := storeOnePulled(ctx, store, sealer, f, now); err != nil {
+		stored, err := storeOnePulled(ctx, store, sealer, f, now)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", f[0], err))
+		}
+		if stored {
+			pulled = append(pulled, f[0])
 		}
 	}
 	for _, n := range names {
@@ -246,39 +256,40 @@ func storePulled(ctx context.Context, store auth.Store, out, hearthKey string, n
 	if len(seen) == 0 && len(names) == 0 {
 		errs = append(errs, errors.New("hearth has no logins"))
 	}
-	return errors.Join(errs...)
+	return pulled, errors.Join(errs...)
 }
 
-func storeOnePulled(ctx context.Context, store auth.Store, sealer *auth.Sealer, f []string, now time.Time) error {
+// storeOnePulled reports whether it stored the login.
+func storeOnePulled(ctx context.Context, store auth.Store, sealer *auth.Sealer, f []string, now time.Time) (bool, error) {
 	t := auth.Token{Broker: f[0], UserID: f[1]}
 	var err error
 	if t.IssuedAt, err = time.Parse(time.RFC3339, f[2]); err != nil {
-		return err
+		return false, err
 	}
 	if t.ExpiresAt, err = time.Parse(time.RFC3339, f[3]); err != nil {
-		return err
+		return false, err
 	}
 	if !t.Valid(now) {
-		return fmt.Errorf("hearth's login expired %s", t.ExpiresAt.In(market.IST).Format("Mon 2 Jan 15:04 IST"))
+		return false, fmt.Errorf("hearth's login expired %s", t.ExpiresAt.In(market.IST).Format("Mon 2 Jan 15:04 IST"))
 	}
 	// An unreadable login here is no reason to keep it: the pull replaces it.
 	// Issue times travel in whole seconds.
 	if have, err := store.Get(ctx, t.Broker); err == nil && have.Valid(now) && !t.IssuedAt.After(have.IssuedAt.Truncate(time.Second)) {
 		fmt.Printf("%s: the login here is as new as hearth's, kept\n", t.Broker)
-		return nil
+		return false, nil
 	}
 	sealed, err := base64.StdEncoding.DecodeString(f[4])
 	if err != nil {
-		return errors.New("the sealed token isn't base64")
+		return false, errors.New("the sealed token isn't base64")
 	}
 	if t.AccessToken, err = sealer.Open(t.Broker, sealed); err != nil {
-		return fmt.Errorf("opening it with the key in %s: %w", hearthEnv, err)
+		return false, fmt.Errorf("opening it with the key in %s: %w", hearthEnv, err)
 	}
 	if err := store.Put(ctx, t); err != nil {
-		return err
+		return false, err
 	}
 	fmt.Printf("%s: pulled %s's login, good until %s\n", t.Broker, t.UserID, t.ExpiresAt.In(market.IST).Format("Mon 2 Jan 15:04 IST"))
-	return nil
+	return true, nil
 }
 
 // afterLogin hands a new login on to hearth for the brokers it trades with
@@ -301,12 +312,22 @@ func afterLogin(ctx context.Context, store auth.Store, broker string, toHearth b
 	if toHearth && hearthBrokers[broker] {
 		send("hearth", func() error { return pushHearth(ctx, t) })
 	}
-	if broker == "fyers" && os.Getenv("SERENE_NO_FYERS_SYNC") == "" {
-		if err := startFyersSync(report); err != nil {
-			errs = append(errs, fmt.Errorf("fyers data: %w", err))
-		}
+	if broker == "fyers" {
+		errs = append(errs, fyersDataAfterLogin(report))
 	}
 	return errors.Join(errs...)
+}
+
+// fyersDataAfterLogin starts the missing-data download on a new Fyers login,
+// unless SERENE_NO_FYERS_SYNC is set.
+func fyersDataAfterLogin(report func(auth.Delivery)) error {
+	if os.Getenv("SERENE_NO_FYERS_SYNC") != "" {
+		return nil
+	}
+	if err := startFyersSync(report); err != nil {
+		return fmt.Errorf("fyers data: %w", err)
+	}
+	return nil
 }
 
 // printDelivery is a report for the terminal.
