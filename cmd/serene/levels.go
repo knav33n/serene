@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"serene/internal/data"
+	"serene/internal/fyers"
 	"serene/internal/kite"
 	"serene/internal/levels"
 	"serene/internal/market"
@@ -163,6 +164,21 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
+// levelCandles is kc.Candles, tried once more after a rate-limit refusal, two
+// minutes on: failing instead would send the whole history's ~1,100 requests
+// again. A second refusal is returned.
+func levelCandles(ctx context.Context, kc marketData, token int64, interval string, from, to time.Time, continuous bool) ([]kite.Candle, error) {
+	cs, err := kc.Candles(ctx, token, interval, from, to, continuous)
+	if !errors.Is(err, fyers.ErrRateLimited) {
+		return cs, err
+	}
+	fmt.Fprintln(os.Stderr, "levels: waiting 2 minutes:", err)
+	if err := sleepCtx(ctx, 2*time.Minute); err != nil {
+		return nil, err
+	}
+	return kc.Candles(ctx, token, interval, from, to, continuous)
+}
+
 // loadLevelHistory fills each symbol's input for the session forDay with
 // bars completed by now: 15m (60 sessions) and 1h (a year) from Kite, daily
 // from the adjusted bhavcopy store for shares and Kite for indices. Days the
@@ -194,11 +210,11 @@ func loadLevelHistory(ctx context.Context, kc marketData, dataDir string, syms [
 	}
 	for0 := forDay.At(0, 0)
 	for i, s := range syms {
-		m15c, err := kc.Candles(ctx, s.Token, "15minute", forDay.AddDays(-90).At(9, 0), now, false)
+		m15c, err := levelCandles(ctx, kc, s.Token, "15minute", forDay.AddDays(-90).At(9, 0), now, false)
 		if err != nil {
 			return fmt.Errorf("%s 15m: %w", s.Name, err)
 		}
-		h1c, err := kc.Candles(ctx, s.Token, "60minute", forDay.AddDays(-365).At(9, 0), now, false)
+		h1c, err := levelCandles(ctx, kc, s.Token, "60minute", forDay.AddDays(-365).At(9, 0), now, false)
 		if err != nil {
 			return fmt.Errorf("%s 1h: %w", s.Name, err)
 		}
@@ -206,7 +222,7 @@ func loadLevelHistory(ctx context.Context, kc marketData, dataDir string, syms [
 			M15: candleBars(m15c, 15*time.Minute, now), H1: candleBars(h1c, time.Hour, now)}
 		var d []levels.Bar
 		if s.Index {
-			dc, err := kc.Candles(ctx, s.Token, "day", forDay.AddDays(-800).At(0, 0), now, false)
+			dc, err := levelCandles(ctx, kc, s.Token, "day", forDay.AddDays(-800).At(0, 0), now, false)
 			if err != nil {
 				return fmt.Errorf("%s day: %w", s.Name, err)
 			}

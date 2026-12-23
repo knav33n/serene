@@ -62,6 +62,7 @@ type Limiter struct {
 	path   string // usage file; empty keeps usage in memory only
 	now    func() time.Time
 	sleep  func(context.Context, time.Duration) error
+	share  *share // budget kept with other processes, or nil
 
 	mu     sync.Mutex
 	recent []time.Time // request times within the last minute
@@ -118,20 +119,13 @@ func (l *Limiter) Wait(ctx context.Context, expiredIntraday bool) error {
 			return fmt.Errorf("%w (expired-contract intraday cap of %d)", ErrBudget, l.limits.ExpiredIntraday)
 		}
 		now := l.now()
-		keep := l.recent[:0]
-		for _, t := range l.recent {
-			if now.Sub(t) < time.Minute {
-				keep = append(keep, t)
-			}
-		}
-		l.recent = keep
-		wait := time.Duration(0)
-		if len(l.recent) >= l.limits.PerMinute {
-			wait = l.recent[len(l.recent)-l.limits.PerMinute].Add(time.Minute).Sub(now)
-		}
-		if n := len(l.recent); n >= l.limits.PerSecond {
-			if w := l.recent[n-l.limits.PerSecond].Add(time.Second).Sub(now); w > wait {
-				wait = w
+		l.recent = within(l.recent, now)
+		wait := l.limits.wait(l.recent, now)
+		if wait <= 0 && l.share != nil {
+			var err error
+			if wait, err = l.share.take(l.now); err != nil {
+				l.mu.Unlock()
+				return err
 			}
 		}
 		if wait <= 0 {

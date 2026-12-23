@@ -24,10 +24,18 @@ type marketData interface {
 	Quotes(ctx context.Context, keys []string) (map[string]kite.Quote, error)
 }
 
-// feedLimits are one job's share of Fyers' request caps: several jobs run at
-// once on hearth with one login, and Fyers blocks the account for the day
-// once its per-minute cap is broken more than three times.
-var feedLimits = fyers.Limits{Name: "hearth job", PerSecond: 5, PerMinute: 200, PerDay: 100_000}
+// feedLimits are one job's share of Fyers' request caps, and feedShared what
+// all the jobs may send together, counted in feedRateFile: they run at once on
+// one login, and Fyers blocks the account for the day once its per-minute cap
+// is broken more than three times. Two jobs' bursts in one second were refused
+// on 2026-12-23. The rest of Prime's 10 a second and 500 a minute is left for
+// the laptop's download (3 a second).
+var (
+	feedLimits = fyers.Limits{Name: "hearth job", PerSecond: 5, PerMinute: 200, PerDay: 100_000}
+	feedShared = fyers.Limits{Name: "hearth", PerSecond: 5, PerMinute: 300}
+)
+
+const feedRateFile = "data/fyers-rate.json"
 
 // kiteTokenMap is the Kite instrument tokens saved at the switch, so that a
 // position opened on Kite's tokens can still be priced (serene feed kitemap).
@@ -50,6 +58,9 @@ func dataClient(ctx context.Context) (*fyers.Feed, error) {
 	}
 	lim, err := fyers.NewLimiter(feedLimits, "")
 	if err != nil {
+		return nil, err
+	}
+	if err := lim.ShareWith(feedRateFile, feedShared); err != nil {
 		return nil, err
 	}
 	f := fyers.NewFeed(app, t.AccessToken, lim)
