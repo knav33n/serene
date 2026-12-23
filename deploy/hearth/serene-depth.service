@@ -1,5 +1,5 @@
 [Unit]
-Description=serene depth forward test (paper, to 2027-01-01): NIFTY ATM CE/PE (09:15 open, round 100) order book from Fyers TBT (50 levels) and Upstox (full_d30), recorded to data/depth; Order Book Imbalance and Order Flow Imbalance paper trades on each feed, 1 lot; every trade to the Google Sheet Order Flow, a tab for each feed and strategy, nothing to Slack; 09:14–15:31 IST on trading days
+Description=serene depth forward test (paper, to 2027-01-31): NIFTY ATM CE/PE (09:15 open, round 100) order book from Fyers TBT (50 levels) and Upstox (full_d30), recorded to data/depth; Order Book Imbalance, Order Flow Imbalance and five-signal breakout paper trades on each feed, 1 lot; every trade to the Google Sheet Order Flow, a tab for each feed and strategy, nothing to Slack; 09:14–15:31 IST on trading days
 Wants=network-online.target
 After=network-online.target postgresql.service
 
@@ -8,7 +8,7 @@ Type=simple
 User=serene
 Group=serene
 WorkingDirectory=/home/serene/app
-ExecStart=/home/serene/app/serene paper depth --sheet 1a8nyLxaUQS4WZUYhESB_ZMV0S5HAHIwuTDcLxBHcDKk --until 2027-01-01
+ExecStart=/home/serene/app/serene paper depth --sheet 1a8nyLxaUQS4WZUYhESB_ZMV0S5HAHIwuTDcLxBHcDKk --until 2027-01-31
 Restart=always
 RestartSec=10
 NoNewPrivileges=true

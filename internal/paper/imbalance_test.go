@@ -166,3 +166,44 @@ func TestOFIZEntry(t *testing.T) {
 		t.Fatalf("no OFI entry: %+v", o)
 	}
 }
+
+func TestEntryNeedsEveryFilter(t *testing.T) {
+	up, down := book(10000, 300, 10005, 100), book(10000, 100, 10005, 300)
+	for _, c := range []struct {
+		name  string
+		cvd   int64 // volume traded at the ask (+) or bid (−)
+		vwap  float64
+		b     depth.Book
+		stale time.Duration
+		want  bool
+	}{
+		{"all agree", 650, 9900, up, 0, true},
+		{"sold", -650, 9900, up, 0, false},
+		{"below VWAP", 650, 10100, up, 0, false},
+		{"microprice below the mid", 650, 9900, down, 0, false},
+		{"trades stale", 650, 9900, up, 11 * time.Second, false},
+	} {
+		cfg := DefaultImb(OBI)
+		cfg.CVD, cfg.VWAP, cfg.Micro = true, true, true
+		s := NewImb(cfg, "fyers")
+		s.AddLeg("CE", "CE", market.Call, 65)
+		now := at(10, 0, 30)
+		var f depth.Flow
+		ltp, dv := int64(10005), c.cvd
+		if dv < 0 {
+			ltp, dv = 10000, -dv
+		}
+		f.Update(up, ltp, 1000, c.vwap, now.Add(-c.stale-time.Second))
+		f.Update(up, ltp, 1000+dv, c.vwap, now.Add(-c.stale))
+		s.SetFlow("CE", &f)
+		if got := s.confirmed(s.legs["CE"], c.b, now); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	// OBI itself has no filters: it needs no trades.
+	s := NewImb(DefaultImb(OBI), "fyers")
+	s.AddLeg("CE", "CE", market.Call, 65)
+	if !s.confirmed(s.legs["CE"], down, at(10, 0, 0)) {
+		t.Error("OBI filtered")
+	}
+}

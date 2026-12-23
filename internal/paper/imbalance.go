@@ -24,6 +24,11 @@ import (
 //   - Both: entries 09:20–15:00, sell at the best bid on +5% or −3% of the
 //     entry on the bid, after 10 min, or at 15:15. At most 6 trades a day,
 //     one open per contract, 2 min before re-entering a contract.
+//
+// Entries can also be made to need the contract's own trades to agree (CVD,
+// VWAP, Micro below); that did no better on the first 14 days, so only
+// `paper depth --compare filters` does it. The combined setup that did is
+// setup.go.
 
 // Imbalance strategies.
 const (
@@ -31,12 +36,13 @@ const (
 	OFI = "ofi"
 )
 
-// Strategies is the imbalance strategies, in report order.
-func Strategies() []string { return []string{OBI, OFI} }
+// Strategies is the forward-tested strategies, in report order.
+func Strategies() []string { return []string{OBI, OFI, Breakout} }
 
 // ImbConfig is an imbalance strategy's rules.
 type ImbConfig struct {
-	Strategy              string // OBI or OFI
+	Strategy              string // its name in the reports
+	Signal                string // OBI or OFI
 	EntryFrom, EntryUntil int    // minutes of the IST day
 	ForceExit             int
 	MaxTrades             int
@@ -56,11 +62,17 @@ type ImbConfig struct {
 	OFIMinSamples int
 	OFIEntryZ     float64
 	OFIExitZ      float64
+
+	// Entry filters on the contract's trades and top of book.
+	CVD, VWAP, Micro bool
+	CVDWindow        time.Duration
+	MaxFlowAge       time.Duration // CVD and VWAP older than this allow no entry
 }
 
 // DefaultImb is strategy's default rules.
 func DefaultImb(strategy string) ImbConfig {
-	return ImbConfig{Strategy: strategy, EntryFrom: 9*60 + 20, EntryUntil: 15 * 60, ForceExit: 15*60 + 15,
+	return ImbConfig{Strategy: strategy, Signal: strategy,
+		CVDWindow: time.Minute, MaxFlowAge: 10 * time.Second, EntryFrom: 9*60 + 20, EntryUntil: 15 * 60, ForceExit: 15*60 + 15,
 		MaxTrades: 6, Cooldown: 2 * time.Minute, TargetPct: 5, StopPct: 3, MaxHold: 10 * time.Minute, MaxSpread: 10,
 		OBIEntry: 0.30, OBIHold: 30 * time.Second, OBIExit: 0.30, OBIExitHold: 10 * time.Second,
 		OFILevels: 10, OFIWindow: 60 * time.Second, OFIZWindow: 30 * time.Minute, OFIMinSamples: 300,
@@ -103,6 +115,7 @@ type imbLeg struct {
 	zok      bool
 	open     *ImbTrade
 	lastExit time.Time
+	trades   *depth.Flow
 }
 
 type flowPoint struct {
@@ -127,6 +140,14 @@ func NewImb(cfg ImbConfig, feed string) *Imb {
 // AddLeg follows a contract: key is the feed's symbol, name its label.
 func (s *Imb) AddLeg(key, name string, right market.Right, lot int64) {
 	s.legs[key] = &imbLeg{name: name, right: right, lot: lot}
+}
+
+// SetFlow gives a contract the traded flow the CVD and VWAP filters read. The
+// caller keeps it up to date; both feeds' books may share one.
+func (s *Imb) SetFlow(key string, f *depth.Flow) {
+	if l := s.legs[key]; l != nil {
+		l.trades = f
+	}
 }
 
 // Open is the open trades.
@@ -183,7 +204,7 @@ func (s *Imb) Tick(t time.Time) []ImbTrade {
 // OFI's z (NaN until it has enough history).
 func (s *Imb) signal(l *imbLeg, prev depth.Book, had bool, b depth.Book, t time.Time) float64 {
 	c := s.Cfg
-	if c.Strategy == OBI {
+	if c.Signal == OBI {
 		v := b.OBI(c.OBILevels)
 		if v >= c.OBIEntry {
 			if l.above.IsZero() {
@@ -247,10 +268,33 @@ func (s *Imb) entry(l *imbLeg, b depth.Book, sig float64, t time.Time) bool {
 	if b.Spread() > s.Cfg.MaxSpread || math.IsNaN(sig) {
 		return false
 	}
-	if s.Cfg.Strategy == OBI {
-		return !l.above.IsZero() && t.Sub(l.above) >= s.Cfg.OBIHold
+	if s.Cfg.Signal == OBI {
+		if l.above.IsZero() || t.Sub(l.above) < s.Cfg.OBIHold {
+			return false
+		}
+	} else if sig < s.Cfg.OFIEntryZ {
+		return false
 	}
-	return sig >= s.Cfg.OFIEntryZ
+	return s.confirmed(l, b, t)
+}
+
+// confirmed reports whether every entry filter in use agrees with a buy.
+func (s *Imb) confirmed(l *imbLeg, b depth.Book, t time.Time) bool {
+	c := s.Cfg
+	if c.Micro && b.Microprice() <= b.Mid() {
+		return false
+	}
+	if !c.CVD && !c.VWAP {
+		return true
+	}
+	f := l.trades
+	if f == nil || f.At.IsZero() || t.Sub(f.At) > c.MaxFlowAge {
+		return false
+	}
+	if c.VWAP && (f.VWAP <= 0 || b.Mid() <= f.VWAP) {
+		return false
+	}
+	return !c.CVD || f.CVD(t, c.CVDWindow) > 0
 }
 
 // exit closes l's open trade at its book's best bid if a rule says so.
@@ -273,9 +317,9 @@ func (s *Imb) exit(l *imbLeg, t time.Time, sig float64, fresh bool) (ImbTrade, b
 		why = "eod"
 	case t.Sub(o.Entry) >= c.MaxHold:
 		why = "time"
-	case fresh && c.Strategy == OBI && !l.below.IsZero() && t.Sub(l.below) >= c.OBIExitHold:
+	case fresh && c.Signal == OBI && !l.below.IsZero() && t.Sub(l.below) >= c.OBIExitHold:
 		why = "flip"
-	case fresh && c.Strategy == OFI && !math.IsNaN(sig) && sig <= -c.OFIExitZ:
+	case fresh && c.Signal == OFI && !math.IsNaN(sig) && sig <= -c.OFIExitZ:
 		why = "flip"
 	}
 	if why == "" {

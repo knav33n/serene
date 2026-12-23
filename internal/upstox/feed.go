@@ -54,7 +54,9 @@ type FeedDepth struct {
 	Key         string
 	RequestMode int // 0 ltpc, 1 full_d5, 2 option_greeks, 3 full_d30
 	LTP         float64
-	LTT         int64 // ms
+	LTT         int64   // ms
+	VTT         int64   // the day's volume
+	ATP         float64 // the day's average traded price, rupees
 	TBQ, TSQ    float64
 	Levels      []FeedQuote
 	HasMarket   bool
@@ -134,6 +136,10 @@ func parseFeed(b []byte, f *FeedDepth) error {
 							f.Levels = append(f.Levels, q)
 							return err
 						})
+					case 5:
+						f.ATP = math.Float64frombits(v)
+					case 6:
+						f.VTT = int64(v)
 					case 9:
 						f.TBQ = math.Float64frombits(v)
 					case 10:

@@ -25,7 +25,8 @@ var depthSheetHeader = []string{"ID", "Contract", "Qty", "Signal", "Spread ₹",
 // depthSheetTabs is the sheet's tabs in order.
 var depthSheetTabs = []struct{ Tab, Feed, Strategy string }{
 	{"Upstox OBI", "upstox", paper.OBI}, {"Upstox OFI", "upstox", paper.OFI},
-	{"Fyers OBI", "fyers", paper.OBI}, {"Fyers OFI", "fyers", paper.OFI}}
+	{"Fyers OBI", "fyers", paper.OBI}, {"Fyers OFI", "fyers", paper.OFI},
+	{"Upstox Breakout", "upstox", paper.Breakout}, {"Fyers Breakout", "fyers", paper.Breakout}}
 
 var depthSheetWhy = map[string]string{"target": "Target", "stop": "Stop", "time": "Held 10 min", "flip": "Signal flipped", "eod": "Closed at 15:15"}
 

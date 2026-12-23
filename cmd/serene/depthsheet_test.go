@@ -37,7 +37,11 @@ func TestDepthSheetTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(before) != 4 || before[0].Tab != "Upstox OBI" || len(before[0].Rows) != 2 || len(before[1].Rows)+len(before[2].Rows)+len(before[3].Rows) != 0 {
+	others := 0
+	for _, x := range before[1:] {
+		others += len(x.Rows)
+	}
+	if len(before) != 6 || before[0].Tab != "Upstox OBI" || len(before[0].Rows) != 2 || others != 0 {
 		t.Fatalf("tables %+v", before)
 	}
 	if got := before[0].Rows[0]; got[0] != "2026-12-03 10:00:00 CE" || got[8] != "Target" || len(got) != len(depthSheetHeader) {

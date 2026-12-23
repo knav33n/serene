@@ -34,7 +34,8 @@ import (
 // Fyers' TBT socket (50 levels) and Upstox's feed (full_d30, 30 levels on
 // Upstox Plus, else 5), records every frame to data/depth/<day>/, and paper
 // trades OBI and OFI (internal/paper/imbalance.go) on each feed separately:
-// four books. Each trade goes to the "Order Flow" Google Sheet as it opens and
+// four books. The combined setup's breakout (internal/paper/setup.go) joined
+// on each feed on 2026-12-24. Each trade goes to the "Order Flow" Google Sheet as it opens and
 // closes (depthsheet.go), a tab for each book, and nothing to Slack (user,
 // 2026-12-18: "no more slack updates for it only google sheet updates"). At
 // 15:20 the day's trades go to reports/paper_<strategy>.csv and a summary of
@@ -48,7 +49,7 @@ const (
 
 var depthFeeds = []string{"fyers", "upstox"}
 
-var depthTitles = map[string]string{paper.OBI: "Order Book Imbalance", paper.OFI: "Order Flow Imbalance"}
+var depthTitles = map[string]string{paper.OBI: "Order Book Imbalance", paper.OFI: "Order Flow Imbalance", paper.Breakout: "Five-signal breakout"}
 
 type depthOpts struct {
 	dir, paperDir, costs, upMode, reports string
@@ -61,11 +62,12 @@ func runDepth(ctx context.Context, args []string) error {
 	fs.StringVar(&o.paperDir, "paper", "data/paper", "the day files (contracts chosen at the 09:15 open, shared with paper ticks)")
 	fs.StringVar(&o.costs, "costs", "configs/costs.yaml", "charges schedule")
 	fs.StringVar(&o.upMode, "upstox-mode", upstox.ModeFullD30, "Upstox feed mode: full_d30 (30 levels, Upstox Plus) or full (5)")
-	fs.StringVar(&o.reports, "reports", "reports", "where paper_obi.csv and paper_ofi.csv go")
+	fs.StringVar(&o.reports, "reports", "reports", "where paper_obi.csv, paper_ofi.csv and paper_breakout.csv go")
 	sheetID := fs.String("sheet", "", "Google Sheet to write every trade to; empty for none")
 	sheetKey := fs.String("sheet-key", "secrets/google-sheets.json", "the service account's key file, when .env has no GOOGLE_SHEETS_KEY")
-	until := fs.String("until", "2027-01-01", "last day of the forward test")
+	until := fs.String("until", "2027-01-31", "last day of the forward test")
 	replay := fs.String("replay", "", "re-run a recorded day (YYYY-MM-DD) and print its trades; read-only")
+	compare := fs.String("compare", "", "re-run every recorded day and print what each version earned: filters (each entry filter alone and together) setup (the combined setup) or near (its breakout with one number moved at a time); read-only")
 	probe := fs.Duration("probe", 0, "connect both feeds to the day's ATM CE/PE now, print what comes for this long, record nothing")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -76,6 +78,9 @@ func runDepth(ctx context.Context, args []string) error {
 	costs, err := cost.Load(o.costs)
 	if err != nil {
 		return err
+	}
+	if *compare != "" {
+		return compareDepth(o.dir, *compare, costs)
 	}
 	if *replay != "" {
 		d, err := market.ParseDate(*replay)
@@ -128,11 +133,14 @@ func runDepth(ctx context.Context, args []string) error {
 	}
 }
 
-// depthRun is a day's four paper books and what fed them.
+// depthRun is a day's paper books, one for each strategy and feed, and what fed them.
 type depthRun struct {
 	day    market.Date
 	legs   []depthLeg
-	imbs   map[string]*paper.Imb // strategy/feed
+	names  []string                  // the strategies
+	imbs   map[string]*paper.Imb     // strategy/feed
+	flows  map[string]*depth.Flow    // Upstox key → its trades, read by both feeds' books
+	setups map[string][]*paper.Setup // feed → the combined setups
 	tbt    map[string]*fyers.TBTBook
 	keyTo  map[string]string // Fyers feed key → ticker
 	frames map[string]int
@@ -160,20 +168,31 @@ func (r *depthRun) gapText(feed string) string {
 }
 
 func newDepthRun(d market.Date, legs []depthLeg) *depthRun {
-	r := &depthRun{day: d, legs: legs, imbs: map[string]*paper.Imb{}, tbt: map[string]*fyers.TBTBook{},
+	r := newDepthRunOf(d, legs, []paper.ImbConfig{paper.DefaultImb(paper.OBI), paper.DefaultImb(paper.OFI)})
+	r.addSetups([]paper.SetupConfig{paper.BreakoutSetup()})
+	return r
+}
+
+func newDepthRunOf(d market.Date, legs []depthLeg, cfgs []paper.ImbConfig) *depthRun {
+	r := &depthRun{day: d, legs: legs, imbs: map[string]*paper.Imb{}, flows: map[string]*depth.Flow{}, tbt: map[string]*fyers.TBTBook{},
 		keyTo: map[string]string{}, frames: map[string]int{}, levels: map[string]int{},
 		first: map[string]time.Time{}, lastAt: map[string]time.Time{}, gaps: map[string][]string{}}
-	for _, s := range paper.Strategies() {
+	for _, l := range legs {
+		r.flows[l.UpstoxKey] = &depth.Flow{}
+	}
+	for _, c := range cfgs {
+		r.names = append(r.names, c.Strategy)
 		for _, f := range depthFeeds {
-			imb := paper.NewImb(paper.DefaultImb(s), f)
+			imb := paper.NewImb(c, f)
 			for _, l := range legs {
 				key := l.Fyers
 				if f == "upstox" {
 					key = l.UpstoxKey
 				}
 				imb.AddLeg(key, depthLegName(l), l.Right, l.Lot)
+				imb.SetFlow(key, r.flows[l.UpstoxKey])
 			}
-			r.imbs[s+"/"+f] = imb
+			r.imbs[c.Strategy+"/"+f] = imb
 		}
 	}
 	return r
@@ -229,13 +248,19 @@ func (r *depthRun) apply(f depthFrame) {
 			}
 			b := fd.Book()
 			b.Recv = f.Recv
+			if fl := r.flows[fd.Key]; fl != nil {
+				fl.Update(b, int64(math.Round(fd.LTP*100)), fd.VTT, fd.ATP*100, f.Recv)
+			}
 			books = append(books, b)
 		}
 	}
 	for _, b := range books {
 		r.levels[f.Feed] = max(r.levels[f.Feed], len(b.Bids), len(b.Asks))
-		for _, s := range paper.Strategies() {
+		for _, s := range r.names {
 			r.imbs[s+"/"+f.Feed].Update(b.Symbol, b, f.Recv)
+		}
+		for _, s := range r.setups[f.Feed] {
+			s.Update(b.Symbol, b, f.Recv)
 		}
 	}
 }
