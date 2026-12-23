@@ -66,6 +66,9 @@ func edgeTables(trades []edgeTrade) []gsheet.Table {
 				}
 			}
 			legs = append(legs, name)
+			if l.AtPosted {
+				name += " (entry at the posted price: no trade yet)"
+			}
 			now := l.Last
 			if t.ClosedAt != "" {
 				now = l.Exit

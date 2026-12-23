@@ -201,3 +201,20 @@ func TestEdgeTheirTable(t *testing.T) {
 		t.Error("a missing exit price was taken")
 	}
 }
+
+func TestEdgeLegNotYetTraded(t *testing.T) {
+	start := market.Date{Year: 2026, Month: 12, Day: 23}.At(13, 38)
+	mk := func(posted float64) (*edgeTrade, error) {
+		tr, spot, legs := edgeFixture(market.Date{Year: 2027, Month: 1, Day: 25}, []float64{915, 915, 915}, [][]float64{{20, 20, 20}, {10, 10, 10}, {5, 5, 7}}, start)
+		legs[2] = legs[2][2:] // its first trade is two minutes after the entry
+		tr.Legs[2].Posted = posted
+		return tr, edgeReplay(tr, start, spot, legs, 0.1, cost.Zero())
+	}
+	tr, err := mk(6)
+	if err != nil || !tr.Legs[2].AtPosted || tr.Legs[0].AtPosted || math.Abs(tr.Legs[2].Entry-6.1) > 1e-9 || tr.Legs[2].Last != 7 {
+		t.Errorf("legs %+v, err %v", tr.Legs, err)
+	}
+	if _, err := mk(0); err == nil {
+		t.Error("a leg with no trade and no posted price was filled")
+	}
+}

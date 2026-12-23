@@ -26,9 +26,11 @@ type edgeLeg struct {
 	Symbol string      `json:"symbol,omitempty"`
 	Token  int64       `json:"token,omitempty"`
 	Entry  float64     `json:"entry,omitempty"` // after slippage
-	Last   float64     `json:"last,omitempty"`
-	Exit   float64     `json:"exit,omitempty"` // after slippage
-	Gross  float64     `json:"gross"`
+	// AtPosted: it had not traded by the entry, so it was filled from the post's price.
+	AtPosted bool    `json:"at_posted,omitempty"`
+	Last     float64 `json:"last,omitempty"`
+	Exit     float64 `json:"exit,omitempty"` // after slippage
+	Gross    float64 `json:"gross"`
 }
 
 // edgeTrade is a posted trade and what its paper version has done. The trades
@@ -294,7 +296,8 @@ func edgeContracts(ctx context.Context, kc marketData, t *edgeTrade) error {
 	return nil
 }
 
-// edgeReplay fills the legs at the close of the entry minute, then closes
+// edgeReplay fills the legs at the close of the entry minute (a leg that has
+// not traded yet that day is taken at the post's price until it does), then closes
 // them in the first minute the stock (or future) hits the stop, if any, at
 // that minute's close, at the exit the poster gave, or on expiry day at 15:00, 23:00 for MCX: both settle
 // into the stock or future, so it never holds past that.
@@ -319,7 +322,7 @@ func edgeReplay(t *edgeTrade, entry time.Time, spot []kite.Candle, legs [][]kite
 			at[i]++
 		}
 		if at[i] == 0 {
-			return 0
+			return t.Legs[i].Posted
 		}
 		return legs[i][at[i]-1].Close
 	}
@@ -352,7 +355,7 @@ func edgeReplay(t *edgeTrade, entry time.Time, spot []kite.Candle, legs [][]kite
 				if px <= 0 {
 					return fmt.Errorf("no price for %s at entry", l.Symbol)
 				}
-				l.Entry = against(px, l.Lots)
+				l.Entry, l.AtPosted = against(px, l.Lots), at[i] == 0
 				c, err := charge(*l, l.Lots, l.Entry, b.Time)
 				if err != nil {
 					return err
@@ -427,6 +430,9 @@ func edgeText(t *edgeTrade) string {
 		t.Stock, t.Expiry, state, t.Spot, t.stopText(), t.Net, t.Gross, t.Charges, t.Worst, t.Best)
 	for _, l := range t.Legs {
 		fmt.Fprintf(&b, "\n  %+d %g %s in %.2f last %.2f", l.Lots, l.Strike, l.Right, l.Entry, l.Last)
+		if l.AtPosted {
+			b.WriteString(" (in at the posted price)")
+		}
 	}
 	return b.String()
 }
