@@ -34,6 +34,9 @@ done
 
 # serene auth auto fills Upstox's and ICICI's login pages in a headless Chromium.
 snap list chromium > /dev/null 2>&1 || snap install chromium
+# snap won't run an app for a user with no systemd session ("cannot track application process"), so
+# serene's is kept up; serene-autologin.service points at it.
+loginctl enable-linger serene
 
 shopt -s nullglob
 # Units dropped from the release are stopped and removed.

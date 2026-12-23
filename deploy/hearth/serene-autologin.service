@@ -8,5 +8,6 @@ Type=oneshot
 User=serene
 Group=serene
 WorkingDirectory=/home/serene/app
-ExecStart=/home/serene/app/serene auth auto --slack
+# The Chromium snap only starts inside the user's systemd session (host.sh keeps serene's up).
+ExecStart=/bin/sh -c 'export XDG_RUNTIME_DIR=/run/user/$$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=$$XDG_RUNTIME_DIR/bus; exec /home/serene/app/serene auth auto --slack'
 TimeoutStartSec=10min
