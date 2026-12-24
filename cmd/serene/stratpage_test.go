@@ -18,10 +18,28 @@ func TestStratPageReports(t *testing.T) {
 	}
 	write("live_cloudmom.csv", "strategy,contract,side,entry_time,entry,exit_time,exit,lots,reason,gross,charges,net\n"+
 		"cloudmom_goldm,GOLDM27JANFUT,long,2026-11-30 10:00:00,130000.00,2026-12-01 11:00:00,130500.00,1,stop,5000.00,60.00,4940.00\n")
+	// on paper since 2026-12-04, 2h candles too: the page showed neither
+	write("paper_cloudmom.csv", "strategy,contract,side,entry_time,entry,exit_time,exit,lots,reason,gross,charges,net\n"+
+		"cloudmom_silverm_2h,SILVERM27FEBFUT,short,2026-12-08 10:00:00,150000.00,2026-12-09 11:00:00,150100.00,1,trail,-500.00,60.00,-560.00\n")
+	write("cloudmom-GOLDM-2h.json", `{"Key":"MCX:GOLDM:2027-01-05:FUT","Qty":1,"Entry":13000000}`)
+	write("cloudmom-GOLDM-2h-paper.json", `{"pos":{"GOLDM27JANFUT":1}}`)
 	noKite := func(context.Context) (marketData, error) { return nil, errors.New("no market data in tests") }
 	p, err := stratPageData(context.Background(), noKite, "cloudmom", dir, dir)
-	if err != nil || len(p.Trades) != 1 || p.Trades[0].Day != "2026-12-01" || p.Summary.Net != 4940 {
+	if err != nil || len(p.Trades) != 2 || p.Trades[0].Mode != "Paper" || p.Trades[1].Mode != "Live" || p.Trades[1].Day != "2026-12-01" {
 		t.Fatalf("cloudmom %v %+v", err, p)
+	}
+	if len(p.Summary) != 2 || p.Summary[0].Mode != "Paper" || p.Summary[0].Net != -560 || p.Summary[1].Net != 4940 {
+		t.Fatalf("summary %+v", p.Summary)
+	}
+	if len(p.Status) != 4 || len(p.Open) != 1 || p.Open[0].Mode != "Paper" || p.Open[0].By != "cloudmom_goldm_2h" {
+		t.Fatalf("status %+v open %+v", p.Status, p.Open)
+	}
+	write("paper_stbt.csv", "strategy,entry_day,expiry,lot,spot,trades,gross,charges,net\n"+
+		"nifty_stbt_1dte,2026-12-07,2026-12-08,65,25900.00,25900 CE ₹100.00→₹80.00 (exit),1300.00,50.00,1250.00\n"+
+		"nifty_stbt_1dte,2026-12-14,2026-12-15,65,25900.00,,0.00,0.00,0.00\n")
+	if p, err = stratPageData(context.Background(), noKite, "stbt", dir, dir); err != nil || len(p.Trades) != 1 || len(p.Summary) != 1 ||
+		p.Summary[0].Mode != "Paper" || p.Summary[0].Net != 1250 {
+		t.Fatalf("stbt %v %+v", err, p)
 	}
 	if _, err := stratPageData(context.Background(), noKite, "nope", dir, dir); err == nil {
 		t.Fatal("unknown page")
@@ -61,7 +79,7 @@ func TestStratPageSTBTOpenStraddleLegs(t *testing.T) {
 	if first := p.Trades[1]; first.Entry != 114.05 || !strings.HasPrefix(first.Why, "stop") {
 		t.Fatalf("first %+v", first)
 	}
-	if p.Summary.Trades != 2 || p.Summary.Won != 0 {
+	if len(p.Summary) != 1 || p.Summary[0].Mode != "Live" || p.Summary[0].Trades != 2 || p.Summary[0].Won != 0 {
 		t.Fatalf("summary %+v", p.Summary)
 	}
 }

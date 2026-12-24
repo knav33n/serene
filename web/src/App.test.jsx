@@ -10,7 +10,7 @@ afterEach(() => {
 
 const stbt = {
   name: "stbt", title: "STBT", about: "NIFTY and SENSEX 1DTE ATM straddles …", at: "2026-12-03 11:00:00",
-  summary: { realised: 0, open: 0, net: 0, trades: 0, won: 0, today: 0 },
+  summary: [{ mode: "Paper", realised: 0, open: 0, net: 0, trades: 0, won: 0, today: 0 }],
   status: [{ label: "NIFTY", status: "waiting for 13:00" }], open: [], trades: [],
 };
 

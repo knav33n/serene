@@ -203,7 +203,7 @@ func runManual(ctx context.Context, args []string) error {
 	ledgerPath := fs.String("ledger", "data/manual/ledger.json", "each day's manual nets by broker (the page's card) and its one trade")
 	wait := fs.Duration("limit-wait", 60*time.Second, "how long a LIMIT buy waits before what's left is cancelled")
 	liveDir := fs.String("live-dir", "data/live", "the live strategies' state, for their pages")
-	reportsDir := fs.String("reports", "reports", "the live strategies' closed-trade reports (live_<name>.csv), for their pages")
+	reportsDir := fs.String("reports", "reports", "the live strategies' closed-trade reports (paper_<name>.csv, live_<name>.csv), for their pages")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

@@ -20,10 +20,19 @@ import (
 	"serene/internal/mcx"
 )
 
-// Hearth's strategy pages (POST /api/strategy {"name": …}): one page per live
+// Hearth's strategy pages (POST /api/strategy {"name": …}): one page per
 // strategy — the STBT straddles and CloudMomentum — with what it
-// is doing now from its state files, its open positions marked at Kite's
-// last price, and every closed trade from its report.
+// is doing now from its state files, its open positions marked at the
+// last price, and every closed trade from its paper and live reports. Paper
+// and real money are never added together.
+
+const (
+	stratPaper = "Paper"
+	stratLive  = "Live"
+)
+
+// stratReports are a strategy's reports, <mode>_<name>.csv.
+var stratReports = []struct{ mode, prefix string }{{stratPaper, "paper_"}, {stratLive, "live_"}}
 
 type stratPageStatus struct {
 	Label   string `json:"label"`
@@ -34,6 +43,7 @@ type stratPageStatus struct {
 }
 
 type stratPageOpen struct {
+	Mode     string  `json:"mode"`
 	By       string  `json:"by"` // the strategy cell or the broker
 	Contract string  `json:"contract"`
 	Side     string  `json:"side"` // long, short
@@ -47,6 +57,7 @@ type stratPageOpen struct {
 }
 
 type stratPageTrade struct {
+	Mode     string  `json:"mode"`
 	Day      string  `json:"day"`
 	By       string  `json:"by"`
 	Contract string  `json:"contract"`
@@ -65,6 +76,7 @@ type stratPageTrade struct {
 }
 
 type stratPageSummary struct {
+	Mode     string  `json:"mode"`
 	Realised float64 `json:"realised"`
 	Open     float64 `json:"open"`
 	Net      float64 `json:"net"`
@@ -74,15 +86,16 @@ type stratPageSummary struct {
 }
 
 type stratPage struct {
-	Name    string            `json:"name"`
-	Title   string            `json:"title"`
-	About   string            `json:"about"`
-	Summary stratPageSummary  `json:"summary"`
-	Status  []stratPageStatus `json:"status"`
-	Open    []stratPageOpen   `json:"open"`
-	Trades  []stratPageTrade  `json:"trades"`
-	Errors  []string          `json:"errors,omitempty"`
-	At      string            `json:"at"`
+	Name  string `json:"name"`
+	Title string `json:"title"`
+	About string `json:"about"`
+	// Summary has a total for each mode with trades or positions, paper first.
+	Summary []stratPageSummary `json:"summary"`
+	Status  []stratPageStatus  `json:"status"`
+	Open    []stratPageOpen    `json:"open"`
+	Trades  []stratPageTrade   `json:"trades"`
+	Errors  []string           `json:"errors,omitempty"`
+	At      string             `json:"at"`
 }
 
 var stratPageNames = []string{"stbt", "cloudmom"}
@@ -96,12 +109,12 @@ func stratPageData(ctx context.Context, kc func(context.Context) (marketData, er
 	switch name {
 	case "stbt":
 		p.Title = "STBT"
-		p.About = "NIFTY and SENSEX 1DTE ATM straddles sold the day before expiry, 1 lot NRML on Zerodha, with per-leg stops; held to the expiry-day exit."
-		want, err = stratSTBT(p, liveDir, filepath.Join(reportsDir, "live_stbt.csv"), now)
+		p.About = "NIFTY and SENSEX 1DTE ATM straddles sold the day before expiry, 1 lot, with per-leg stops; held to the expiry-day exit."
+		want, err = stratSTBT(p, liveDir, reportsDir)
 	case "cloudmom":
 		p.Title = "Cloud Momentum"
-		p.About = "CloudMomentum (aggressive) on GOLDM and SILVERM futures, 1 lot each NRML on Zerodha, long and short with the chart's trailing stop."
-		want, err = stratCloudMom(p, liveDir, filepath.Join(reportsDir, "live_cloudmom.csv"))
+		p.About = "CloudMomentum (aggressive) on GOLDM and SILVERM futures, 1h and 2h candles, 1 lot each, long and short with the chart's trailing stop."
+		want, err = stratCloudMom(p, liveDir, reportsDir)
 	default:
 		return nil, fmt.Errorf("no strategy page %q", name)
 	}
@@ -140,25 +153,70 @@ func stratPageData(ctx context.Context, kc func(context.Context) (marketData, er
 			}
 			o.PnL = d * float64(o.Qty) * mult
 		}
-		p.Summary.Open += o.PnL
 	}
-	today := now.Format("2006-01-02")
-	for _, t := range p.Trades {
-		p.Summary.Realised += t.Net
-		p.Summary.Trades++
-		if t.Net > 0 {
-			p.Summary.Won++
-		}
-		if t.Day == today {
-			p.Summary.Today += t.Net
-		}
-	}
-	p.Summary.Net = p.Summary.Realised + p.Summary.Open
+	p.Summary = stratSummaries(p, now.Format("2006-01-02"))
 	sort.SliceStable(p.Trades, func(i, j int) bool {
 		a, b := p.Trades[i], p.Trades[j]
 		return a.Day+a.ExitAt > b.Day+b.ExitAt
 	})
 	return p, nil
+}
+
+func stratSummaries(p *stratPage, today string) []stratPageSummary {
+	var out []stratPageSummary
+	for _, r := range stratReports {
+		s, any := stratPageSummary{Mode: r.mode}, false
+		for _, o := range p.Open {
+			if o.Mode == r.mode {
+				any = true
+				s.Open += o.PnL
+			}
+		}
+		for _, t := range p.Trades {
+			if t.Mode != r.mode {
+				continue
+			}
+			any = true
+			s.Realised += t.Net
+			s.Trades++
+			if t.Net > 0 {
+				s.Won++
+			}
+			if t.Day == today {
+				s.Today += t.Net
+			}
+		}
+		if any {
+			s.Net = s.Realised + s.Open
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// stratReport reads a strategy's paper and live reports, telling each row's mode.
+func stratReport(reportsDir, name string, row func(mode string, r map[string]string)) error {
+	var errs []error
+	for _, r := range stratReports {
+		rows, err := readCSVMaps(filepath.Join(reportsDir, r.prefix+name+".csv"))
+		errs = append(errs, err)
+		for _, x := range rows {
+			row(r.mode, x)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// stratMode tells whether the paper account has traded sym.
+func stratMode(b *live.PaperBook, sym string) string {
+	if b != nil {
+		for _, o := range b.Orders {
+			if o.Symbol == sym && o.Filled > 0 {
+				return stratPaper
+			}
+		}
+	}
+	return stratLive
 }
 
 // readCSVMaps reads a report as rows keyed by header; a missing file is none.
@@ -201,13 +259,15 @@ func num(s string) float64 {
 // stratCostsFile is the charges schedule, relative to the app directory.
 var stratCostsFile = "configs/costs.yaml"
 
-func stratSTBT(p *stratPage, liveDir, report string, now time.Time) ([]string, error) {
+func stratSTBT(p *stratPage, liveDir, reportsDir string) ([]string, error) {
 	costs, cerr := cost.Load(stratCostsFile)
-	rows, err := readCSVMaps(report)
-	for _, r := range rows {
-		p.Trades = append(p.Trades, stratPageTrade{Day: r["expiry"], By: r["strategy"], Contract: "straddle sold " + r["entry_day"],
+	err := stratReport(reportsDir, "stbt", func(mode string, r map[string]string) {
+		if r["trades"] == "" {
+			return // nothing was sold
+		}
+		p.Trades = append(p.Trades, stratPageTrade{Mode: mode, Day: r["expiry"], By: r["strategy"], Contract: "straddle sold " + r["entry_day"],
 			Why: r["trades"], Gross: num(r["gross"]), Charges: num(r["charges"]), Priced: true, Net: num(r["net"])})
-	}
+	})
 	var want []string
 	var errs []error
 	for _, r := range []live.STBTRules{live.NiftySTBT, live.SensexSTBT} {
@@ -234,7 +294,7 @@ func stratSTBT(p *stratPage, liveDir, report string, now time.Time) ([]string, e
 					if i > 0 {
 						why = fmt.Sprintf("re-entry %d · %s", i, why)
 					}
-					row := stratPageTrade{Day: t.ExitTime.In(market.IST).Format("2006-01-02"), By: r.Name, Contract: l.Symbol, Side: "short",
+					row := stratPageTrade{Mode: stratMode(st.Paper, l.Symbol), Day: t.ExitTime.In(market.IST).Format("2006-01-02"), By: r.Name, Contract: l.Symbol, Side: "short",
 						Qty: st.Lot, Unit: "qty", Entry: t.Entry, EntryAt: t.EntryTime.In(market.IST).Format("02 Jan 15:04"),
 						Exit: t.Exit, ExitAt: t.ExitTime.In(market.IST).Format("15:04:05"), Why: why + " · straddle still open",
 						Gross: math.Round((t.Entry-t.Exit)*float64(st.Lot)*100) / 100}
@@ -254,7 +314,7 @@ func stratSTBT(p *stratPage, liveDir, report string, now time.Time) ([]string, e
 				if l.State == live.LegOpen {
 					k := r.Exchange + ":" + l.Symbol
 					want = append(want, k)
-					p.Open = append(p.Open, stratPageOpen{By: r.Name, Contract: l.Symbol, Side: "short", Qty: st.Lot, Unit: "qty",
+					p.Open = append(p.Open, stratPageOpen{Mode: stratMode(st.Paper, l.Symbol), By: r.Name, Contract: l.Symbol, Side: "short", Qty: st.Lot, Unit: "qty",
 						Entry: l.Entry, EntryAt: l.EntryT.In(market.IST).Format("02 Jan 15:04"), Note: k})
 				}
 				if l.Order != "" {
@@ -270,25 +330,35 @@ func stratSTBT(p *stratPage, liveDir, report string, now time.Time) ([]string, e
 	return want, errors.Join(append([]error{err}, errs...)...)
 }
 
-func stratCloudMom(p *stratPage, liveDir, report string) ([]string, error) {
-	rows, err := readCSVMaps(report)
-	for _, r := range rows {
+func stratCloudMom(p *stratPage, liveDir, reportsDir string) ([]string, error) {
+	err := stratReport(reportsDir, "cloudmom", func(mode string, r map[string]string) {
 		lots, _ := strconv.ParseInt(r["lots"], 10, 64)
 		day, _, _ := strings.Cut(r["exit_time"], " ")
-		p.Trades = append(p.Trades, stratPageTrade{Day: day, By: r["strategy"], Contract: r["contract"], Side: r["side"], Qty: lots, Unit: "lots",
-			Entry: num(r["entry"]), EntryAt: r["entry_time"], Exit: num(r["exit"]), ExitAt: r["exit_time"], Why: r["reason"],
+		p.Trades = append(p.Trades, stratPageTrade{Mode: mode, Day: day, By: r["strategy"], Contract: r["contract"], Side: r["side"], Qty: lots, Unit: "lots",
+			Entry: num(r["entry"]), EntryAt: r["entry_time"], Exit: num(r["exit"]), ExitAt: r["exit_time"], Why: cmSheetReason(r["reason"]),
 			Gross: num(r["gross"]), Charges: num(r["charges"]), Priced: true, Net: num(r["net"])})
-	}
+	})
 	var want []string
 	var errs []error
-	for _, name := range []string{"GOLDM", "SILVERM"} {
+	type cmBook struct {
+		Name string
+		cmFrame
+	}
+	var books []cmBook
+	for _, c := range cmSheetTabs {
+		for _, f := range cmFrames {
+			books = append(books, cmBook{c.Name, f})
+		}
+	}
+	for _, c := range books {
+		base := filepath.Join(liveDir, "cloudmom-"+c.Name+c.Suffix)
 		var st live.CMState
-		ok, serr := readJSONFile(filepath.Join(liveDir, "cloudmom-"+name+".json"), &st)
+		ok, serr := readJSONFile(base+".json", &st)
 		if serr != nil {
 			errs = append(errs, serr)
 			continue
 		}
-		strat := "cloudmom_" + strings.ToLower(name)
+		strat := c.strategy(c.Name)
 		s := stratPageStatus{Label: strat, Halted: st.Halted}
 		switch {
 		case !ok:
@@ -299,9 +369,17 @@ func stratCloudMom(p *stratPage, liveDir, report string) ([]string, error) {
 			if st.Level != 0 {
 				s.Status += fmt.Sprintf(" · stop level %.0f", st.Level)
 			}
+			var book live.PaperBook
+			if _, berr := readJSONFile(base+"-paper.json", &book); berr != nil {
+				errs = append(errs, berr)
+			}
+			mode := stratLive
+			if book.Pos[sym] != 0 {
+				mode = stratPaper
+			}
 			k := "MCX:" + sym
 			want = append(want, k)
-			p.Open = append(p.Open, stratPageOpen{By: strat, Contract: sym, Side: sideWord(sign64(st.Qty)), Qty: abs64(st.Qty), Unit: "lots",
+			p.Open = append(p.Open, stratPageOpen{Mode: mode, By: strat, Contract: sym, Side: sideWord(sign64(st.Qty)), Qty: abs64(st.Qty), Unit: "lots",
 				Entry: st.Entry.Rupees(), EntryAt: st.EntryTime.In(market.IST).Format("02 Jan 15:04"), Note: k})
 		default:
 			s.Status = "flat: waiting for the next signal"
