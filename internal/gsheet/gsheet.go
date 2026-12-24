@@ -136,15 +136,28 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 	return c.do(ctx, method, c.BaseURL+c.ID+path, "application/json", body, out)
 }
 
-// Table is one tab: a header row, then rows known by their first cell.
+// Table is one tab: a header row, then rows known by their first cell, or by
+// their first Keys cells together when the first alone repeats.
 type Table struct {
 	Tab    string
 	Header []string
 	Rows   [][]any
+	Keys   int // leading cells that tell rows apart; 0 is 1
 }
 
-// Upsert writes each table's rows over the sheet's rows with the same first
-// cell, wherever they are now, and adds the ones it lacks below the rest. It
+// key is what tells row r from the others.
+func (t Table) key(r []any) string {
+	k := make([]string, max(t.Keys, 1))
+	for i := range k {
+		if i < len(r) {
+			k[i] = fmt.Sprint(r[i])
+		}
+	}
+	return strings.Join(k, "\x00")
+}
+
+// Upsert writes each table's rows over the sheet's rows with the same key
+// cells, wherever they are now, and adds the ones it lacks below the rest. It
 // makes a missing tab, taking over an empty "Sheet1" for the first. Columns
 // right of the header are never touched, and a tab whose header differs is an
 // error, so it can't write over somebody's other data.
@@ -189,14 +202,14 @@ func (c *Client) upsert(ctx context.Context, t Table) error {
 	at := map[string]int{}
 	for i, r := range have {
 		if i > 0 && len(r) > 0 {
-			at[fmt.Sprint(r[0])] = i + 1
+			at[t.key(r)] = i + 1
 		}
 	}
 	for _, r := range t.Rows {
 		if len(r) != len(t.Header) {
 			return fmt.Errorf("row %v has %d cells, header %d", r[0], len(r), len(t.Header))
 		}
-		n, ok := at[fmt.Sprint(r[0])]
+		n, ok := at[t.key(r)]
 		if !ok {
 			n = next
 			next++

@@ -59,9 +59,10 @@ func oflowCharges(costs *cost.Schedule, s *paper.OFlowSpread) (float64, error) {
 }
 
 func oflowTables(cfg paper.OFlowConfig, st *oflowState, costs *cost.Schedule) ([]gsheet.Table, error) {
-	trades := gsheet.Table{Tab: "Trades", Header: oflowTradeHeader}
+	// a day has two spreads and ten ranked stocks: day and stock, day and rank
+	trades := gsheet.Table{Tab: "Trades", Header: oflowTradeHeader, Keys: 2}
 	daily := gsheet.Table{Tab: "Daily", Header: oflowDayHeader}
-	ranking := gsheet.Table{Tab: "Ranking", Header: oflowRankHeader}
+	ranking := gsheet.Table{Tab: "Ranking", Header: oflowRankHeader, Keys: 2}
 	paise := func(v float64) float64 { return math.Round(v*100) / 100 }
 	price := func(v float64) any {
 		if v == 0 {

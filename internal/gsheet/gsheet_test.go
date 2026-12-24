@@ -52,6 +52,36 @@ func TestUpsert(t *testing.T) {
 	}
 }
 
+// Two rows of one day are each updated in their own place.
+func TestUpsertTwoKeys(t *testing.T) {
+	var wrote string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/values/"):
+			io.WriteString(w, `{"values":[["Day","Rank","Status"],["d1","1","Open"],["d1","2","Open"]]}`)
+		case strings.HasSuffix(r.URL.Path, "/values:batchUpdate"):
+			b, _ := io.ReadAll(r.Body)
+			var x struct{ Data any }
+			_ = json.Unmarshal(b, &x)
+			d, _ := json.Marshal(x.Data)
+			wrote = string(d)
+			io.WriteString(w, `{}`)
+		default:
+			io.WriteString(w, `{"sheets":[{"properties":{"sheetId":0,"title":"T"}}]}`)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{ID: "x", BaseURL: srv.URL + "/", HTTP: srv.Client()}
+	tb := []Table{{Tab: "T", Keys: 2, Header: []string{"Day", "Rank", "Status"},
+		Rows: [][]any{{"d1", 1, "Closed"}, {"d1", 2, "Closed"}, {"d2", 1, "Open"}}}}
+	if err := c.Upsert(context.Background(), tb); err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"range":"'T'!A2:C2","values":[["d1",1,"Closed"]]},{"range":"'T'!A3:C3","values":[["d1",2,"Closed"]]},{"range":"'T'!A4:C4","values":[["d2",1,"Open"]]}]`; wrote != want {
+		t.Errorf("wrote %s\nwant  %s", wrote, want)
+	}
+}
+
 func TestReplaceBlanksOldRows(t *testing.T) {
 	header := `["Stock","Sector"]`
 	var wrote string
