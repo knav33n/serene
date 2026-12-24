@@ -1,5 +1,5 @@
 [Unit]
-Description=serene levels build: the next session's key-level zones to data/levels, digest of new, changed and invalidated zones to Slack
+Description=serene levels build: the next session's key-level zones to data/levels, only failures to Slack
 Wants=network-online.target
 After=network-online.target postgresql.service
 

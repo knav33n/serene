@@ -1,5 +1,5 @@
 [Unit]
-Description=serene scan close: indices + F&O stocks closed at the day's high, breakouts + volume shockers on the day, to Slack
+Description=serene scan close: indices + F&O stocks closed at the day's high, breakouts + volume shockers on the day, to data/scans, only failures to Slack
 Wants=network-online.target
 After=network-online.target postgresql.service
 

@@ -22,18 +22,24 @@ import (
 // packs them and uploads the pack with a URL presigned here, since its role
 // can't PutObject. The files stay on hearth (a few KB a day); every run copies
 // them all, so a missed run is caught up by the next.
+//
+// With --slack it then posts to #generic-serene the day's one message about the screens and the
+// key levels: where each market's CSVs are (csvNotice).
 func runScanPull(ctx context.Context, args []string) error {
-	return runCSVPull(ctx, args, "scan pull", "~/INSIGHTS/scans", map[string]string{"scans": ""})
+	return runCSVPull(ctx, args, "scan pull", "~/INSIGHTS/scans", map[string]string{"scans": ""}, func(dest string) error {
+		return postCSVNotice(ctx, dest, "~/INSIGHTS/levels")
+	})
 }
 
 // runNear52Pull is `serene near52 pull`: the same for the stocks near their
 // 52-week high. Hearth deletes these after 30 days; the copies here are kept.
 func runNear52Pull(ctx context.Context, args []string) error {
-	return runCSVPull(ctx, args, "near52 pull", "~/INSIGHTS/near52", map[string]string{"equities/near52": "india", "us/near52": "us"})
+	return runCSVPull(ctx, args, "near52 pull", "~/INSIGHTS/near52", map[string]string{"equities/near52": "india", "us/near52": "us"}, nil)
 }
 
-// runCSVPull copies each of hearth's data/<sub> into its folder under dest.
-func runCSVPull(ctx context.Context, args []string, name, dir string, subs map[string]string) error {
+// runCSVPull copies each of hearth's data/<sub> into its folder under dest,
+// then with --slack calls after, if given.
+func runCSVPull(ctx context.Context, args []string, name, dir string, subs map[string]string, after func(dest string) error) error {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	dest := fs.String("dest", dir, "where the CSVs go")
 	useSlack := fs.Bool("slack", false, "post a failure to SLACK_ALERT_CHANNEL (from .env)")
@@ -43,6 +49,9 @@ func runCSVPull(ctx context.Context, args []string, name, dir string, subs map[s
 	var err error
 	for sub, to := range subs {
 		err = errors.Join(err, pullHearthCSVs(ctx, sub, filepath.Join(expandHome(*dest), to)))
+	}
+	if err == nil && *useSlack && after != nil {
+		err = after(*dest)
 	}
 	if err != nil && *useSlack {
 		if lerr := auth.LoadDotEnv(".env"); lerr != nil || os.Getenv("SLACK_TOKEN") == "" {

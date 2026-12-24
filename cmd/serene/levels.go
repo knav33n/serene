@@ -22,8 +22,9 @@ import (
 )
 
 // Key levels (user, 2026-12-12): zones of support and resistance on the F&O
-// stocks and the scan indices, scored 0–100, watched live with alerts to
-// SLACK_LEVELS_CHANNEL. Signals only, never backtested (the user's choice).
+// stocks and the scan indices, scored 0–100, watched live. Events go
+// to CSVs only since 2026-12-24, to be backtested (they were posted to Slack
+// before); `scan pull` says once a day where the files are.
 //
 //	levels build  (hearth, 15:45): the next session's zones → data/levels/<day>-zones.csv,
 //	              zones-<day>.json, and a digest of new, changed and invalidated zones
@@ -346,12 +347,12 @@ func runLevelsBuild(ctx context.Context, args []string) error {
 	dataDir := fs.String("data", "data/equities", "equities data directory (bhavcopy store)")
 	forFlag := fs.String("for", "", "the session the zones are for (default: today before 15:30 on a trading day, else the next)")
 	symbols := fs.String("symbols", "", "only these, comma-separated (indices by scan name: NIFTY, BANKNIFTY, …)")
-	useSlack := fs.Bool("slack", false, "post the digest to SLACK_LEVELS_CHANNEL, failures to SLACK_ALERT_CHANNEL")
+	useSlack := fs.Bool("slack", false, "post a failure to SLACK_ALERT_CHANNEL")
 	prune := fs.Bool("prune", false, "delete CSVs over 60 days old and JSON over 7")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	err := levelsBuild(ctx, *cfgPath, *dir, *dataDir, *forFlag, *symbols, *useSlack, *prune)
+	err := levelsBuild(ctx, *cfgPath, *dir, *dataDir, *forFlag, *symbols, *prune)
 	if err != nil && *useSlack {
 		if client, channel, serr := openSlackChannel(ctx, "SLACK_LEVELS_CHANNEL"); serr == nil {
 			postAlert(ctx, client, channel, fmt.Sprintf(":x: *serene levels build failed:* %v", err))
@@ -360,7 +361,7 @@ func runLevelsBuild(ctx context.Context, args []string) error {
 	return err
 }
 
-func levelsBuild(ctx context.Context, cfgPath, dir, dataDir, forFlag, symbols string, useSlack, prune bool) error {
+func levelsBuild(ctx context.Context, cfgPath, dir, dataDir, forFlag, symbols string, prune bool) error {
 	c, err := loadLevelsConfig(cfgPath)
 	if err != nil {
 		return err
@@ -408,19 +409,7 @@ func levelsBuild(ctx context.Context, cfgPath, dir, dataDir, forFlag, symbols st
 	if prune {
 		pruneLevels(dir, now)
 	}
-	if !useSlack {
-		fmt.Print(text)
-		return nil
-	}
-	client, channel, err := openSlackChannel(ctx, "SLACK_LEVELS_CHANNEL")
-	if err != nil {
-		return err
-	}
-	for _, chunk := range chunkLines(text, 40) {
-		if err := client.Post(ctx, channel, chunk); err != nil {
-			return err
-		}
-	}
+	fmt.Print(text)
 	return nil
 }
 
@@ -511,7 +500,7 @@ func changeLine(sym string, ch levels.Change) string {
 	return ""
 }
 
-// buildDigest is the build's Slack post; tag goes before its lines (":us: "),
+// buildDigest is the build's summary, printed; tag goes before its lines (":us: "),
 // prefix before its file names ("us-").
 func buildDigest(forDay market.Date, zf zonesFile, changes map[string][]levels.Change, hadPrev bool, c levels.Config, tag, prefix string) string {
 	zones, strong := 0, 0
@@ -566,17 +555,6 @@ func buildDigest(forDay market.Date, zf zonesFile, changes map[string][]levels.C
 		b.WriteString(l.text + "\n")
 	}
 	return b.String()
-}
-
-func chunkLines(text string, n int) []string {
-	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	var out []string
-	for len(lines) > 0 {
-		k := min(n, len(lines))
-		out = append(out, strings.Join(lines[:k], "\n"))
-		lines = lines[k:]
-	}
-	return out
 }
 
 var zonesHeader = []string{"for", "symbol", "zone_id", "low", "high", "mid", "role", "score", "touches", "volume", "swing",

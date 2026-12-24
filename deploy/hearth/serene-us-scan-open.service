@@ -1,5 +1,5 @@
 [Unit]
-Description=serene us scan open: US stocks whose open = low/high held 15 min, breakouts + volume shockers so far, to Slack
+Description=serene us scan open: US stocks whose open = low/high held 15 min, breakouts + volume shockers so far, to data/scans, only failures to Slack
 Wants=network-online.target
 After=network-online.target
 

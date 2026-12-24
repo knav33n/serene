@@ -21,8 +21,8 @@ import (
 // US stocks (user, 2026-12-13): the NSE stock screens run on liquid US
 // stocks too, from Alpaca's free data (SIP bars once 15 minutes old, IEX
 // prices live), Nasdaq's stock list for market caps and GICS sectors (the
-// sector SPDRs' holdings, then Nasdaq's industry; see usstocks). They post to
-// the same Slack channels as the NSE ones, marked US. Signals only.
+// sector SPDRs' holdings, then Nasdaq's industry; see usstocks). They write CSVs
+// beside the NSE ones. Signals only.
 //
 //	us scan open   (10:02 ET): open = low/high held 15 min, breakouts + volume shockers so far
 //	us scan close  (16:20 ET): closed at the day's high, breakouts + volume shockers on the day
@@ -169,7 +169,7 @@ func runUS(ctx context.Context, args []string) error {
 	return fmt.Errorf("unknown us command %q", args[0])
 }
 
-// runUSScan is the NSE scan's US twin, posting to SLACK_SCAN_CHANNEL.
+// runUSScan is the NSE scan's US twin.
 //
 //	open  (10:02 ET): the first 16 minutes' bars, so the open has held as
 //	      the day's low or high for 15 minutes; SIP bars are 15 minutes late.
@@ -177,7 +177,7 @@ func runUS(ctx context.Context, args []string) error {
 func runUSScan(ctx context.Context, mode string, args []string) error {
 	fs := flag.NewFlagSet("us scan "+mode, flag.ContinueOnError)
 	dir := fs.String("data", "data/us", "the stock list and calendar copies")
-	useSlack := fs.Bool("slack", false, "post to SLACK_SCAN_CHANNEL, failures to SLACK_ALERT_CHANNEL")
+	useSlack := fs.Bool("slack", false, "post a failure to SLACK_ALERT_CHANNEL; hits go to the CSV only, and are printed without this")
 	minM := fs.Float64("min-turnover", 50, "20-day average traded value, $ million")
 	minPrice := fs.Float64("min-price", 5, "last close, $")
 	top := fs.Int("top", 25, "most names listed per screen")
@@ -217,9 +217,8 @@ func runUSScan(ctx context.Context, mode string, args []string) error {
 	}
 	if err != nil {
 		postAlert(ctx, client, channel, fmt.Sprintf(":x: *serene us scan %s failed:* %v", mode, err))
-		return err
 	}
-	return client.Post(ctx, channel, text)
+	return err
 }
 
 func usScan(ctx context.Context, mode, dir string, minPrice, minTurnover, peak float64, top int, now time.Time) (string, [][]string, time.Time, error) {

@@ -71,20 +71,24 @@ type liveSym struct {
 	newH1    bool
 	lastVol  int64
 	ltp      float64
+	ctx      symContext
 }
 
 type levelsWatcher struct {
 	sess     levels.Session
-	prefix   string // file names: "" for NSE, "us-"
-	tag      string // before every Slack line: "" for NSE, ":us: "
+	prefix   string            // file names: "" for NSE, "us-"
+	tag      string            // before every Slack line: "" for NSE, ":us: "
+	index    string            // the market index context is judged by: NIFTY, SPY
+	indexSym *liveSym          // nil when it isn't watched
+	sectors  map[string]string // by symbol
 	cfg      levels.Config
 	dir      string
 	day      market.Date
 	syms     []*liveSym
 	byToken  map[int64]*liveSym
+	byName   map[string]*liveSym
 	tracker  *levels.Tracker
-	client   *slack.Client
-	channel  string
+	quiet    bool // events go to the CSVs only, not to stdout too
 	pending  []string
 	alertCSV [][]string
 	dirty    bool
@@ -97,7 +101,7 @@ func runLevelsWatch(ctx context.Context, args []string) error {
 	dir := fs.String("dir", "data/levels", "zones, alerts and state")
 	dataDir := fs.String("data", "data/equities", "equities data directory (bhavcopy store)")
 	symbols := fs.String("symbols", "", "only these, comma-separated")
-	useSlack := fs.Bool("slack", false, "post alerts to SLACK_LEVELS_CHANNEL, failures to SLACK_ALERT_CHANNEL; else print them")
+	useSlack := fs.Bool("slack", false, "post failures to SLACK_ALERT_CHANNEL; events go to the CSVs only, and are printed without this")
 	replay := fs.String("replay", "", "replay a past DATE from Kite's minute candles instead of watching live; state is not saved")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -118,7 +122,7 @@ func runLevelsWatch(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return replayLevels(ctx, c, *dir, *dataDir, *symbols, d, client, channel)
+		return replayLevels(ctx, c, *dir, *dataDir, *symbols, d)
 	}
 	alerted := ""
 	for {
@@ -130,7 +134,7 @@ func runLevelsWatch(ctx context.Context, args []string) error {
 			}
 			continue
 		}
-		err := watchLevelsDay(ctx, c, *dir, *dataDir, *symbols, d, client, channel)
+		err := watchLevelsDay(ctx, c, *dir, *dataDir, *symbols, d, client != nil)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -149,7 +153,7 @@ func runLevelsWatch(ctx context.Context, args []string) error {
 
 // startWatcher loads history, builds the zones and seeds the alert state.
 func startWatcher(ctx context.Context, kc marketData, c levels.Config, dir, dataDir, symbols string, d market.Date,
-	now time.Time, client *slack.Client, channel string, replay bool) (*levelsWatcher, error) {
+	now time.Time, quiet, replay bool) (*levelsWatcher, error) {
 	syms, err := levelsUniverse(ctx, kc, symbolSet(symbols))
 	if err != nil {
 		return nil, err
@@ -166,7 +170,11 @@ func startWatcher(ctx context.Context, kc marketData, c levels.Config, dir, data
 		}
 	}
 	zf, _ := buildAll(syms, prev, c, now)
-	w := &levelsWatcher{sess: levels.NSE, cfg: c, dir: dir, day: d, byToken: map[int64]*liveSym{}, client: client, channel: channel, replay: replay}
+	sectors, err := loadSectors(ctx, dataDir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "levels: alerts go without sectors:", err)
+	}
+	w := &levelsWatcher{sess: levels.NSE, index: "NIFTY", sectors: sectors, cfg: c, dir: dir, day: d, byToken: map[int64]*liveSym{}, quiet: quiet, replay: replay}
 	return w, w.start(syms, zf, now)
 }
 
@@ -180,18 +188,20 @@ func (w *levelsWatcher) start(syms []*levelSym, zf zonesFile, now time.Time) err
 			w.tracker = &tr
 		}
 	}
+	w.byName = map[string]*liveSym{}
 	for _, s := range syms {
 		if _, ok := zf[s.Name]; !ok {
 			continue
 		}
 		ls := &liveSym{levelSym: s, ltp: s.In.Last, builders: []*candleBuilder{{sess: w.sess, tf: c.ConfirmTF}, {sess: w.sess, tf: levels.TF15m}, {sess: w.sess, tf: levels.TF1h}}}
 		w.syms = append(w.syms, ls)
-		w.byToken[s.Token] = ls
+		w.byToken[s.Token], w.byName[s.Name] = ls, ls
 		w.tracker.Seed(s.Name, s.Zones, s.ATR, s.In.Last, c)
 	}
 	if len(w.syms) == 0 {
 		return errors.New("no symbol has zones")
 	}
+	w.startContext()
 	if !w.replay {
 		if err := w.saveZones(now, zf); err != nil {
 			return err
@@ -214,12 +224,12 @@ func (w *levelsWatcher) saveZones(now time.Time, zf zonesFile) error {
 	return writeZonesCSV(filepath.Join(w.dir, w.prefix+w.day.String()+"-zones-live.csv"), w.day, zf, now)
 }
 
-func watchLevelsDay(ctx context.Context, c levels.Config, dir, dataDir, symbols string, d market.Date, client *slack.Client, channel string) error {
+func watchLevelsDay(ctx context.Context, c levels.Config, dir, dataDir, symbols string, d market.Date, quiet bool) error {
 	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
-	w, err := startWatcher(ctx, kc, c, dir, dataDir, symbols, d, time.Now().In(market.IST), client, channel, false)
+	w, err := startWatcher(ctx, kc, c, dir, dataDir, symbols, d, time.Now().In(market.IST), quiet, false)
 	if err != nil {
 		return err
 	}
@@ -230,7 +240,7 @@ func watchLevelsDay(ctx context.Context, c levels.Config, dir, dataDir, symbols 
 	end := d.At(levelsEnd/60, levelsEnd%60)
 	flushT := time.NewTicker(3 * time.Second)
 	defer flushT.Stop()
-	defer w.flush(ctx, time.Now().In(market.IST))
+	defer w.flush(time.Now().In(market.IST))
 	for {
 		if !time.Now().Before(end) {
 			return nil
@@ -275,7 +285,7 @@ func watchLevelsDay(ctx context.Context, c levels.Config, dir, dataDir, symbols 
 					w.onTick(tk.Token, tk.LTP, tk.Volume, now)
 				}
 			case now := <-flushT.C:
-				w.flush(ctx, now.In(market.IST))
+				w.flush(now.In(market.IST))
 				if !now.Before(end) {
 					cancel()
 					t.Close()
@@ -348,14 +358,13 @@ var eventText = map[levels.Event]string{
 	levels.Breakdown:   ":chart_with_downwards_trend: %s broke down below %s",
 }
 
-var alertsHeader = []string{"time", "symbol", "event", "zone_id", "low", "high", "role", "score", "price", "dist_atr", "posted"}
-
 func (w *levelsWatcher) emit(as []levels.Alert) {
 	for _, a := range as {
 		posted := a.Zone.Score >= w.cfg.AlertMinScore && w.cfg.Posts(a.Event)
-		w.alertCSV = append(w.alertCSV, []string{a.Time.Format("2006-01-02 15:04:05"), a.Symbol, string(a.Event), a.Zone.ID,
+		row := []string{a.Time.Format("2006-01-02 15:04:05"), a.Symbol, string(a.Event), a.Zone.ID,
 			f2(a.Zone.Low), f2(a.Zone.High), string(a.Role), strconv.FormatFloat(a.Zone.Score, 'f', 1, 64), f2(a.Price),
-			f3(a.DistATR), strconv.FormatBool(posted)})
+			f3(a.DistATR), strconv.FormatBool(posted)}
+		w.alertCSV = append(w.alertCSV, append(row, w.contextFields(w.byName[a.Symbol], a.Zone, a.Time)...))
 		w.dirty = true
 		if !posted {
 			continue
@@ -379,9 +388,9 @@ func (w *levelsWatcher) emit(as []levels.Alert) {
 	}
 }
 
-// flush closes expired candles, rebuilds zones after a completed hour, posts
+// flush closes expired candles, rebuilds zones after a completed hour, prints
 // what's pending and saves the state.
-func (w *levelsWatcher) flush(ctx context.Context, now time.Time) {
+func (w *levelsWatcher) flush(now time.Time) {
 	for _, ls := range w.syms {
 		for _, cb := range ls.builders {
 			if bar, ok := cb.expire(now); ok {
@@ -395,20 +404,19 @@ func (w *levelsWatcher) flush(ctx context.Context, now time.Time) {
 		if w.replay {
 			name = "replay-" + name
 		}
-		if err := appendCSV(filepath.Join(w.dir, name), alertsHeader, w.alertCSV); err != nil {
+		path, header := filepath.Join(w.dir, name), alertsHeader(w.index)
+		err := widenCSV(path, header)
+		if err == nil {
+			err = appendCSV(path, header, w.alertCSV)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "levels:", err)
 		}
 		w.alertCSV = nil
 	}
 	if len(w.pending) > 0 {
-		for _, chunk := range chunkLines(joinLines(w.pending), 25) {
-			if w.client == nil {
-				fmt.Println(chunk)
-				continue
-			}
-			if err := w.client.Post(context.WithoutCancel(ctx), w.channel, chunk); err != nil {
-				fmt.Fprintln(os.Stderr, "levels: slack:", err)
-			}
+		if !w.quiet {
+			fmt.Print(joinLines(w.pending))
 		}
 		w.pending = nil
 	}
@@ -478,12 +486,12 @@ func (w *levelsWatcher) rebuild(now time.Time) {
 
 // replayLevels runs a past day through the watcher from Kite's minute
 // candles: each minute as open, the nearer extreme, the other, then close.
-func replayLevels(ctx context.Context, c levels.Config, dir, dataDir, symbols string, d market.Date, client *slack.Client, channel string) error {
+func replayLevels(ctx context.Context, c levels.Config, dir, dataDir, symbols string, d market.Date) error {
 	kc, err := dataClient(ctx)
 	if err != nil {
 		return err
 	}
-	w, err := startWatcher(ctx, kc, c, dir, dataDir, symbols, d, d.At(9, 10), client, channel, true)
+	w, err := startWatcher(ctx, kc, c, dir, dataDir, symbols, d, d.At(9, 10), false, true)
 	if err != nil {
 		return err
 	}
@@ -519,11 +527,11 @@ func replayLevels(ctx context.Context, c levels.Config, dir, dataDir, symbols st
 	next := d.At(9, 15).Add(3 * time.Second)
 	for _, tk := range all {
 		for !next.After(tk.t) {
-			w.flush(ctx, next)
+			w.flush(next)
 			next = next.Add(3 * time.Second)
 		}
 		w.onTick(tk.token, tk.p, tk.vol, tk.t)
 	}
-	w.flush(ctx, d.At(15, 31))
+	w.flush(d.At(15, 31))
 	return nil
 }

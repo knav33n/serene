@@ -1,5 +1,5 @@
 [Unit]
-Description=serene scan open: open = low/high held 15 min on indices + F&O stocks, breakouts + volume shockers so far, to Slack
+Description=serene scan open: open = low/high held 15 min on indices + F&O stocks, breakouts + volume shockers so far, to data/scans, only failures to Slack
 Wants=network-online.target
 After=network-online.target postgresql.service
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=serene us levels build: the next US session's key-level zones to data/levels/us-*, digest of new, changed and invalidated zones to Slack
+Description=serene us levels build: the next US session's key-level zones to data/levels/us-*, only failures to Slack
 Wants=network-online.target
 After=network-online.target
 

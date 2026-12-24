@@ -1,5 +1,5 @@
 [Unit]
-Description=serene scan pull: hearth's scan CSVs into ~/INSIGHTS/scans
+Description=serene scan pull: hearth's scan CSVs into ~/INSIGHTS/scans, then one Slack message: where the session's CSVs are
 Wants=network-online.target
 After=network-online.target
 

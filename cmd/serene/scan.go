@@ -30,8 +30,9 @@ var scanIndices = []struct{ name, key string }{
 	{"SENSEX", "BSE:SENSEX"},
 }
 
-// runScan runs the stock screens and posts them to SLACK_SCAN_CHANNEL. Signals
-// only.
+// runScan runs the stock screens and writes their hits to CSVs. They were
+// posted to Slack until 2026-12-24; now `scan pull` says once a day where the
+// files are.
 //
 //	open  (09:31, 16 minutes into the session): indices and F&O stocks whose
 //	      open is still the day's low (bullish) or high (bearish), then short
@@ -44,7 +45,7 @@ var scanIndices = []struct{ name, key string }{
 func runScan(ctx context.Context, mode string, args []string) error {
 	fs := flag.NewFlagSet("scan "+mode, flag.ContinueOnError)
 	dir := fs.String("data", "data/equities", "equities data directory (bhavcopy store)")
-	useSlack := fs.Bool("slack", false, "post to SLACK_SCAN_CHANNEL, failures to SLACK_ALERT_CHANNEL")
+	useSlack := fs.Bool("slack", false, "post a failure to SLACK_ALERT_CHANNEL; hits go to the CSV only, and are printed without this")
 	minCr := fs.Float64("min-turnover", 10, "breakouts and volume shockers: 20-day average traded value, ₹ crore; 0 lists every stock")
 	top := fs.Int("top", 25, "most names listed per screen")
 	csvDir := fs.String("csv", "data/scans", "every hit goes to DIR/<date>-<mode>.csv (`serene scan pull` copies them here)")
@@ -76,9 +77,8 @@ func runScan(ctx context.Context, mode string, args []string) error {
 	}
 	if err != nil {
 		postAlert(ctx, client, channel, fmt.Sprintf(":x: *serene scan %s failed:* %v", mode, err))
-		return err
 	}
-	return client.Post(ctx, channel, text)
+	return err
 }
 
 // scanMetric names each screen's own column in the CSV.

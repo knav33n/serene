@@ -40,7 +40,7 @@ func runUSLevels(ctx context.Context, sub string, args []string) error {
 	top := fs.Int("top", 250, "the most traded stocks by 20-day traded value, besides SPY, QQQ, IWM, DIA")
 	minPrice := fs.Float64("min-price", 5, "last close, $")
 	symbols := fs.String("symbols", "", "only these, comma-separated")
-	useSlack := fs.Bool("slack", false, "post to SLACK_LEVELS_CHANNEL, failures to SLACK_ALERT_CHANNEL")
+	useSlack := fs.Bool("slack", false, "post failures to SLACK_ALERT_CHANNEL; events go to the CSVs only")
 	poll := fs.Duration("poll", 5*time.Second, "watch: how often IEX prices are read")
 	minScore := fs.Float64("min", 0, "show: only zones scoring this or more")
 	fresh := fs.Bool("fresh", false, "show: build now instead of reading the last build")
@@ -66,7 +66,7 @@ func runUSLevels(ctx context.Context, sub string, args []string) error {
 	}
 	switch sub {
 	case "build":
-		return fail(usLevelsBuild(ctx, c, *dir, *dataDir, *symbols, *top, *minPrice, client, channel))
+		return fail(usLevelsBuild(ctx, c, *dir, *dataDir, *symbols, *top, *minPrice))
 	case "watch":
 		return usLevelsWatch(ctx, c, *dir, *dataDir, *symbols, *top, *minPrice, *poll, client, channel)
 	case "show":
@@ -242,7 +242,7 @@ func completed(bars []levels.Bar, d time.Duration, end time.Time) []levels.Bar {
 	return bars
 }
 
-func usLevelsBuild(ctx context.Context, c levels.Config, dir, dataDir, symbols string, top int, minPrice float64, client *slack.Client, channel string) error {
+func usLevelsBuild(ctx context.Context, c levels.Config, dir, dataDir, symbols string, top int, minPrice float64) error {
 	u, err := openUS(ctx, dataDir)
 	if err != nil {
 		return err
@@ -278,15 +278,7 @@ func usLevelsBuild(ctx context.Context, c levels.Config, dir, dataDir, symbols s
 	}
 	text := buildDigest(forDay, zf, changes, prevPath != "", c, usTag, usPrefix)
 	fmt.Println("wrote", csvPath)
-	if client == nil {
-		fmt.Print(text)
-		return nil
-	}
-	for _, chunk := range chunkLines(text, 40) {
-		if err := client.Post(ctx, channel, chunk); err != nil {
-			return err
-		}
-	}
+	fmt.Print(text)
 	return nil
 }
 
@@ -296,7 +288,7 @@ func usLevelsWatch(ctx context.Context, c levels.Config, dir, dataDir, symbols s
 	client *slack.Client, channel string) error {
 	alerted := ""
 	for {
-		err := usWatchDay(ctx, c, dir, dataDir, symbols, top, minPrice, poll, client, channel)
+		err := usWatchDay(ctx, c, dir, dataDir, symbols, top, minPrice, poll, client != nil)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -316,7 +308,7 @@ func usLevelsWatch(ctx context.Context, c levels.Config, dir, dataDir, symbols s
 // usWatchDay watches today's session if one is on or about to be, and
 // returns at once otherwise.
 func usWatchDay(ctx context.Context, c levels.Config, dir, dataDir, symbols string, top int, minPrice float64, poll time.Duration,
-	client *slack.Client, channel string) error {
+	quiet bool) error {
 	u, err := openUS(ctx, dataDir)
 	if err != nil {
 		return err
@@ -359,11 +351,22 @@ func usWatchDay(ctx context.Context, c levels.Config, dir, dataDir, symbols stri
 		}
 	}
 	zf, _ := buildAll(syms, prev, c, now)
-	w := &levelsWatcher{sess: sess, prefix: usPrefix, tag: usTag, cfg: c, dir: dir, day: d, byToken: map[int64]*liveSym{}, client: client, channel: channel}
+	sectors := map[string]string{}
+	stocks, warn, err := usstocks.Stocks(ctx, u.dir)
+	if err != nil {
+		warn = "alerts go without sectors: " + err.Error()
+	}
+	if warn != "" {
+		fmt.Fprintln(os.Stderr, "us levels:", warn)
+	}
+	for _, s := range stocks {
+		sectors[s.Symbol] = s.Sector
+	}
+	w := &levelsWatcher{sess: sess, index: "SPY", sectors: sectors, prefix: usPrefix, tag: usTag, cfg: c, dir: dir, day: d, byToken: map[int64]*liveSym{}, quiet: quiet}
 	if err := w.start(syms, zf, now); err != nil {
 		return err
 	}
-	defer w.flush(ctx, time.Now().In(market.ET))
+	defer w.flush(time.Now().In(market.ET))
 	names := make([]string, len(w.syms))
 	for i, s := range w.syms {
 		names[i] = s.Name
@@ -400,7 +403,7 @@ func usWatchDay(ctx context.Context, c levels.Config, dir, dataDir, symbols stri
 			seen[s.Name] = tr.T
 			w.onTick(s.Token, tr.Price, 0, now)
 		}
-		w.flush(ctx, now)
+		w.flush(now)
 	}
 }
 

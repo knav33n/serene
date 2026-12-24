@@ -1,5 +1,5 @@
 [Unit]
-Description=serene levels watch: Kite ticks of the F&O stocks and indices against their key-level zones, 09:10–15:35 IST on trading days; approaching, entering, rejecting and breaking strong zones go to SLACK_LEVELS_CHANNEL, every event to data/levels/<day>-alerts.csv
+Description=serene levels watch: Kite ticks of the F&O stocks and indices against their key-level zones, 09:10–15:35 IST on trading days; every event to data/levels/<day>-alerts.csv, only failures to Slack
 Wants=network-online.target
 After=network-online.target postgresql.service
 
