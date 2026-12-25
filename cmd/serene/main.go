@@ -75,6 +75,7 @@ const usage = `serene researches and trades Indian index options.
   serene market report        [--date DATE] [--data DIR] [--catalog FILE] [--reports DIR]
   serene market daily         [--slack] [--data DIR] [--catalog FILE] [--reports DIR]
   serene market check         [--data DIR] [--catalog FILE]
+  serene market holidays     [--year 2027] [--exchange NSE|MCX|NYSE] [--seed]   (the Postgres table serene.market_holidays; --seed adds the years it lacks from the built-in lists)
   serene market roc           [--slack] [--date YYYY-MM-DD] [--store DIR] [--sheet-only]   (--slack: MSTRM India Google Sheet; Slack only when NIFTY's ROC is near its bottom)
 
   serene equities fetch       [--from DATE] [--to DATE] [--rebuild] [--data DIR]
@@ -200,6 +201,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	if len(args) > 1 && usesHolidays[args[0]] && args[1] != "holidays" {
+		applyHolidays(ctx)
+	}
 	if len(args) > 0 && args[0] == "auth" {
 		return runAuth(ctx, args[1:])
 	}
@@ -303,6 +307,8 @@ func run(ctx context.Context, args []string) error {
 		return runMarketDaily(ctx, rest)
 	case "market check":
 		return runMarketCheck(ctx, rest)
+	case "market holidays":
+		return runMarketHolidays(ctx, rest)
 	case "market roc":
 		return runMarketROC(ctx, rest)
 	case "equities fetch":

@@ -18,6 +18,8 @@ func TestMCXCloseFollowsUSDST(t *testing.T) {
 }
 
 func TestCMBoundary(t *testing.T) {
+	newYear := market.Date{Year: 2027, Month: time.January, Day: 1}
+	holi := market.Date{Year: 2027, Month: time.March, Day: 22}
 	d := market.Date{Year: 2026, Month: time.November, Day: 30}
 	for _, c := range []struct {
 		at          time.Time
@@ -36,6 +38,12 @@ func TestCMBoundary(t *testing.T) {
 		{d.At(23, 10), 120, "23:00", "21:00", true},
 		{d.At(23, 50).Add(20 * time.Second), 120, "23:50", "23:00", true},
 		{market.Date{Year: 2026, Month: time.July, Day: 1}.At(23, 25), 120, "23:25", "23:00", true}, // US DST
+		{newYear.At(16, 56), 60, "16:55", "16:00", true},                                            // morning only
+		{newYear.At(16, 56), 120, "16:55", "15:00", true},
+		{holi.At(17, 30), 60, "", "", false}, // evening only
+		{holi.At(18, 0), 60, "18:00", "17:00", true},
+		{holi.At(18, 30), 120, "", "", false},
+		{holi.At(19, 0), 120, "19:00", "17:00", true},
 	} {
 		cl, st, ok := cmBoundary(c.at, c.min)
 		if ok != c.ok || ok && (cl.Format("15:04") != c.close || st.Format("15:04") != c.from) {

@@ -166,24 +166,19 @@ func cmParseFrames(s string, live bool) ([]cmFrame, error) {
 	return out, nil
 }
 
-// cmMarketDay: MCX trades Monday to Friday; holidays show as no fresh quote.
+// cmMarketDay reports whether MCX opens at all today. A holiday the list lacks
+// shows as no fresh quote.
 func cmMarketDay(now time.Time) bool {
-	wd := now.In(market.IST).Weekday()
-	return wd != time.Saturday && wd != time.Sunday
+	_, _, ok := market.MCXSession(market.DateOf(now.In(market.IST)))
+	return ok
 }
 
-// mcxClose is the session end on d: 23:30 while the US is on daylight
-// saving time, 23:55 otherwise.
-func mcxClose(d market.Date) time.Time {
-	ny, err := time.LoadLocation("America/New_York")
-	if err == nil && d.At(12, 0).In(ny).IsDST() {
-		return d.At(23, 30)
-	}
-	return d.At(23, 55)
-}
+// mcxOpen and mcxClose are the session's ends on d.
+func mcxOpen(d market.Date) time.Time  { o, _, _ := market.MCXSession(d); return o }
+func mcxClose(d market.Date) time.Time { _, c, _ := market.MCXSession(d); return c }
 
 // cmBoundary is the latest close at or before now of a candle of the given
-// minutes (anchored at 09:00), and that candle's start. The day's last candle
+// minutes (anchored at 09:00, also when only the evening trades), and that candle's start. The day's last candle
 // closes 5 minutes before the session ends, so its decision can still trade.
 func cmBoundary(now time.Time, minutes int) (close, start time.Time, ok bool) {
 	now = now.In(market.IST)
@@ -192,7 +187,7 @@ func cmBoundary(now time.Time, minutes int) (close, start time.Time, ok bool) {
 	if pc := mcxClose(d).Add(-5 * time.Minute); !now.Before(pc) {
 		return pc, open.Add(pc.Sub(open) / step * step), true
 	}
-	if now.Before(open.Add(step)) {
+	if now.Before(mcxOpen(d).Add(step)) {
 		return time.Time{}, time.Time{}, false
 	}
 	b := open.Add(now.Sub(open) / step * step)
@@ -326,7 +321,7 @@ func (r *cmRun) step() (rerr error) {
 			tokens[f.Symbol] = f.Token
 		}
 		b = &live.PaperMCX{Symbols: r.syms, P: &live.Paper{Book: &book, Prices: newKitePaperPrices(r.kc, "MCX", tokens),
-			Close: mcxClose, Open: func(d market.Date) time.Time { return d.At(9, 0) }}}
+			Close: mcxClose, Open: mcxOpen}}
 	}
 	if r.check {
 		return r.show(&st, b, sigKey)
@@ -357,7 +352,7 @@ func (r *cmRun) step() (rerr error) {
 	last := map[string]market.Paise{}
 	fresh := map[string]bool{}
 	sc := mcxClose(today)
-	inSession := !now.Before(today.At(9, 0)) && now.Before(sc)
+	inSession := !now.Before(mcxOpen(today)) && now.Before(sc)
 	for k := range keys {
 		q, ok := quotes["MCX:"+r.syms[k]]
 		if !ok || q.Last <= 0 {

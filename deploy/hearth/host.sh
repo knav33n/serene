@@ -23,6 +23,9 @@ grep -q '^SERENE_TOKEN_KEY=.' <<< "$value" || { echo "/serene/env has no SERENE_
 install -m 600 -o serene -g serene /dev/null "$app/.env"
 printf '%s\n' "$value" > "$app/.env"
 
+# The holiday table gets the years it lacks; without it the jobs use the lists in the binary.
+(cd "$app" && runuser -u serene -- ./serene market holidays --seed > /dev/null) || echo "warning: holiday table not seeded" >&2
+
 # Ubuntu updates at 04:00 IST with a reboot if one is needed (updates/52serene-updates), and the
 # apt timers moved to 03:30 / 04:00. project_calm's copies, which this replaces, are removed.
 install -m 644 updates/52serene-updates /etc/apt/apt.conf.d/52serene-updates
