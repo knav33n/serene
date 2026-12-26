@@ -139,6 +139,7 @@ type DataSocket struct {
 
 	ackEvery, updates int
 	names             map[string]*topic // topic name -> state, for every subscribed one
+	nmu               sync.Mutex        // guards names
 	ids               map[uint16]*topic // the frames' topic ids, once a snapshot names them
 	stop              chan struct{}
 }
@@ -263,10 +264,12 @@ func (s *DataSocket) Subscribe(ctx context.Context, tickers []string) ([]string,
 				t.name = "sf|" + seg + "|" + fy[10:]
 				t.vals, t.set = make([]int32, symbolFields), make([]bool, symbolFields)
 			}
+			s.nmu.Lock() // Read may be looking names up
 			if _, have := s.names[t.name]; !have {
 				s.names[t.name] = t
 				topics = append(topics, t.name)
 			}
+			s.nmu.Unlock()
 		}
 	}
 	for chunk := range slicesChunk(topics, 1500) {
@@ -341,7 +344,9 @@ func (s *DataSocket) feed(ctx context.Context, b []byte) ([]SocketTick, error) {
 		case 83: // snapshot
 			id := r.u16le()
 			name := r.str()
+			s.nmu.Lock()
 			t := s.names[name]
+			s.nmu.Unlock()
 			count := int(r.u8())
 			vals := make([]int32, count)
 			for i := range vals {

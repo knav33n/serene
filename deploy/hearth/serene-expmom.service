@@ -1,0 +1,18 @@
+[Unit]
+Description=serene paper expmom: expiry-day momentum option buys on paper from live ticks (no orders)
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=serene
+Group=serene
+WorkingDirectory=/home/serene/app
+ExecStart=/home/serene/app/serene paper expmom --slack
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

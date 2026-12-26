@@ -349,6 +349,7 @@ func KiteTick(token int64, t SocketTick) kite.Tick {
 type FeedTicker struct {
 	f      *Feed
 	s      *DataSocket
+	mu     sync.Mutex       // Subscribe may run while Read does
 	tokens map[string]int64 // ticker -> token
 }
 
@@ -369,7 +370,9 @@ func (t *FeedTicker) Subscribe(ctx context.Context, tokens []int64) error {
 		if err != nil {
 			return err
 		}
+		t.mu.Lock()
 		t.tokens[sym] = tok
+		t.mu.Unlock()
 		tickers = append(tickers, sym)
 	}
 	unknown, err := t.s.Subscribe(ctx, tickers)
@@ -389,6 +392,8 @@ func (t *FeedTicker) Read(ctx context.Context) ([]kite.Tick, error) {
 		return nil, err
 	}
 	out := make([]kite.Tick, 0, len(ticks))
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	for _, st := range ticks {
 		if tok, ok := t.tokens[st.Ticker]; ok {
 			out = append(out, KiteTick(tok, st))

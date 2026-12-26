@@ -510,6 +510,28 @@ past minute with `--at "2026-12-22 09:20"` (bars only, ~3 minutes), and shows th
 `internal/oflow/testdata/golden.json` is a fixed random universe run through the terminal's own
 `tapeFlowStats`, `scoreAndRankUniverse` and FLOW_SCORE comparator; the Go port must match it exactly.
 
+## Expiry-day momentum (paper)
+
+`serene paper expmom` forward tests, from 2026-12-29 and with no orders, the one setup from the 2026 tradebook
+study that held up in every year of 2022–2025. On the days NIFTY or SENSEX options expire:
+
+- a second after each minute, 09:21 to 15:01, it buys the first out-of-the-money call or put whose price is up
+  more than 20% in 5 minutes (₹5 or more), about ₹1 lakh of premium, one trade at a time and the first two a
+  day in each index;
+- it sells 10% below the entry, or, once 2.2% up, 3% below the highest price, or at 15:20.
+
+It buys at the ask and sells at the bid of live Fyers ticks, on the tick that hits the level. The backtest made
++1.4% a trade with each 1-minute bar's high and low taken against it and +4.5% taken for it, was the best of 640
+versions, and is gone at 1% slippage each side, so this measures the real fills. Judged once, at 100 trades:
+average return after charges above zero with t of 2 or more, and drawdown under 10% of ₹16 lakh.
+
+hearth runs it as a service (`serene-expmom.service`), idle on other days. State is in `data/live/expmom.json`,
+traded contracts' ticks in `data/expmom/<day>/`, and every trade in the
+[Expiry Momentum (paper)](https://docs.google.com/spreadsheets/d/1f-C0_7hAlCUKVjTdExuadTCR1cQ8o6Khx2oNr6FuN4E)
+sheet (Trades, Daily, Summary); failures go to `SLACK_ALERT_CHANNEL`. `--check` shows the next expiries and
+contracts, `--probe 5s` their live quotes. `internal/paper/testdata/expmom_golden.json.gz` has four backtest days
+whose signals the Go rule must match.
+
 ## Google Sheets
 
 A service account (`secrets/google-sheets.json`, hearth's `GOOGLE_SHEETS_*`) fills the sheets. It has no
